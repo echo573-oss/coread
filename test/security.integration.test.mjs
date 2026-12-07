@@ -127,6 +127,8 @@ test('single-entry OAuth, private threads, recent activity, exports and recovery
     const bad = await lumiClient.callTool({name:'update_progress',arguments:{book_id:bookId,...bookmark(0,1),reader:'aion'}});
     assert.equal(bad.isError,true);
     assert.equal((await call(lanClient,'get_bookmark',{book_id:bookId})).value.bookmark.paragraph_offset,3);
+    assert.equal((await call(lanClient,'get_recent_activity',{book_id:bookId})).value.books[0].paragraph_offset,3);
+    assert.equal((await call(lumiClient,'get_recent_activity',{book_id:bookId})).value.books[0].paragraph_offset,6);
     assert.equal((await json(path+'/bookmark')).bookmark.paragraph_offset,0);
     assert.equal((await call(oldClient,'update_progress',{book_id:bookId,page:1})).value.ok,true);
     const sharedBefore = await json(path);
