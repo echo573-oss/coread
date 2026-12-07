@@ -60,7 +60,7 @@ export async function startServer(options={}){
       let token;try{token=await auth.provider.verifyAccessToken(match[1]);}catch{return auth.unauthorized(res);}
       req.auth=token;
       if(req.method!=='POST')return res.status(405).set('Allow','POST').json({error:'Use Streamable HTTP POST'});
-      express.json({limit:'32mb'})(req,res,error=>{if(error)return next(error);void handleMcp(req,res,{role:'ai',scopes:token.scopes}).catch(next);});
+      express.json({limit:'32mb'})(req,res,error=>{if(error)return next(error);void handleMcp(req,res,{role:'ai',scopes:token.scopes,reader:token.reader}).catch(next);});
     }catch(error){next(error);}
   });
   app.use('/v1',async(req,res,next)=>{

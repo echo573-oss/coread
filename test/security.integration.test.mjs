@@ -10,6 +10,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { startServer } from '../server.mjs';
 import { passwordHash } from '../lib/auth.mjs';
 import { getDb } from '../lib/db.mjs';
+import { hasReadPosition } from '../lib/reader-state.mjs';
 
 const publicOrigin='https://reading.ddnsto.com';
 const resource=publicOrigin+'/mcp';
@@ -31,7 +32,7 @@ test('single-entry OAuth, private threads, recent activity, exports and recovery
     const res=await fetch(base+url,{method,headers,body,redirect:'manual'});return res;
   }
   const json=async(url,method='GET',body,headers={})=>{const r=await request(url,method,body,headers);assert.ok(r.ok,await r.clone().text());return r.json();};
-  async function grant(scopes='reading:read reading:write'){
+  async function grant(scopes='reading:read reading:write', reader=''){
     const registration=await fetch(base+'/register',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({client_name:'Integration Work client',redirect_uris:['https://chatgpt.com/aip/callback'],token_endpoint_auth_method:'none',grant_types:['authorization_code','refresh_token'],response_types:['code']})});
     assert.equal(registration.status,201,await registration.clone().text());const info=await registration.json();
     const verifier=crypto.randomBytes(40).toString('base64url'),challenge=crypto.createHash('sha256').update(verifier).digest('base64url');
@@ -40,7 +41,7 @@ test('single-entry OAuth, private threads, recent activity, exports and recovery
     const consent=authorization.headers.get('location');assert.match(consent,/^\/auth\/consent\?request=/);
     const consentHtml=await request(consent);assert.match(consentHtml.headers.get('content-security-policy'),/https:\/\/chatgpt.com/);assert.match(await consentHtml.text(),/允许连接共读室/);
     const id=new URL(consent,publicOrigin).searchParams.get('request');
-    const approval=await request('/auth/approve','POST',Buffer.from(new URLSearchParams({request:id,csrf,decision:'allow'}).toString()),{'content-type':'application/x-www-form-urlencoded'});
+    const approval=await request('/auth/approve','POST',Buffer.from(new URLSearchParams({request:id,csrf,decision:'allow',reader}).toString()),{'content-type':'application/x-www-form-urlencoded'});
     assert.equal(approval.status,302,await approval.clone().text());
     const callback=new URL(approval.headers.get('location'));assert.equal(callback.searchParams.get('state'),'opaque-test-state');
     const form={client_id:info.client_id,code:callback.searchParams.get('code'),code_verifier:verifier,redirect_uri:info.redirect_uris[0],resource,grant_type:'authorization_code'};
@@ -101,6 +102,44 @@ test('single-entry OAuth, private threads, recent activity, exports and recovery
   const root=await json('/v1/books/'+bookId+'/comment','POST',{paragraph_idx:0,content:'PRIVATE_SENTINEL',selected_text:'stable',from_who:'ai'});
   const reply=await json('/v1/books/'+bookId+'/comment','POST',{paragraph_idx:0,content:'PRIVATE_REPLY',reply_to:root.id,visibility:'shared'});
   assert.equal(root.visibility,'private');assert.equal(root.author_role,'human');assert.equal(reply.visibility,'private');
+  await t.test('owner-approved people have independent REST and MCP bookmarks, including after refresh', async()=>{
+    const path = '/v1/books/'+bookId;
+    const lan = await grant('reading:read reading:write','aion');
+    const lumi = await grant('reading:read reading:write','connor');
+    const old = await grant();
+    assert.equal((await running.auth.provider.verifyAccessToken(old.access_token)).reader,null);
+    const lanClient = await mcp(lan.access_token), lumiClient = await mcp(lumi.access_token), oldClient = await mcp(old.access_token);
+    assert.ok((await lanClient.listTools()).tools.some(t=>t.name==='get_bookmark'));
+    assert.ok(!(await oldClient.listTools()).tools.some(t=>t.name==='get_bookmark'));
+    assert.equal((await oldClient.callTool({name:'get_bookmark',arguments:{book_id:bookId}})).isError,true);
+    assert.equal((await call(lanClient,'get_bookmark',{book_id:bookId})).value.bookmark,null);
+
+    const bookmark = (paragraph_idx, paragraph_offset) => ({ paragraph_idx, paragraph_offset });
+    assert.equal((await json(path+'/bookmark','PATCH',{...bookmark(0,0),reader:'connor'})).bookmark.paragraph_offset,0);
+    assert.equal((await call(lanClient,'update_progress',{book_id:bookId,...bookmark(0,3)})).value.bookmark.paragraph_offset,3);
+    assert.equal((await call(lumiClient,'update_progress',{book_id:bookId,...bookmark(0,6)})).value.bookmark.paragraph_offset,6);
+    const bad = await lumiClient.callTool({name:'update_progress',arguments:{book_id:bookId,...bookmark(0,1),reader:'aion'}});
+    assert.equal(bad.isError,true);
+    assert.equal((await call(lanClient,'get_bookmark',{book_id:bookId})).value.bookmark.paragraph_offset,3);
+    assert.equal((await json(path+'/bookmark')).bookmark.paragraph_offset,0);
+    assert.equal((await call(oldClient,'update_progress',{book_id:bookId,page:1})).value.ok,true);
+    const sharedBefore = await json(path);
+    assert.equal((await call(lanClient,'read_book',{book_id:bookId})).raw.isError,undefined);
+    assert.equal(hasReadPosition('aion',bookId,0,0),false);
+    assert.equal((await call(lanClient,'record_read_range',{book_id:bookId,paragraph_idx:0,start_offset:0,end_offset:2})).value.ok,true);
+    assert.equal(hasReadPosition('aion',bookId,0,0),true);
+    assert.equal(hasReadPosition('connor',bookId,0,0),false);
+    await json(path+'/read-ranges','POST',{ranges:[{paragraph_idx:0,start_offset:4,end_offset:5}]});
+    assert.equal(hasReadPosition('user',bookId,0,4),true);
+    assert.equal(hasReadPosition('aion',bookId,0,4),false);
+    assert.deepEqual((await json(path)).progress,sharedBefore.progress);
+    assert.equal((await call(lanClient,'get_bookmark',{book_id:bookId})).value.bookmark.paragraph_offset,3);
+
+    const rotation = await lumi.exchange({client_id:lumi.client_id,grant_type:'refresh_token',refresh_token:lumi.refresh_token,resource,reader:'aion'});
+    assert.equal(rotation.status,200);
+    const refreshed = await mcp((await rotation.json()).access_token);
+    assert.equal((await call(refreshed,'get_bookmark',{book_id:bookId})).value.bookmark.paragraph_offset,6);
+  });
   const grantData=await grant(),client=await mcp(grantData.access_token);
   await t.test('MCP cannot reveal private notes or publish them via extra parameters',async()=>{
     const catalog=await client.listTools();assert.equal(catalog.tools.length,11);assert.ok(catalog.tools.every(t=>t.inputSchema.additionalProperties===false));
