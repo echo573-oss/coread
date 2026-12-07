@@ -6,7 +6,10 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { initDb, getDb } from '../lib/db.mjs';
 import { handleRequest } from '../lib/routes.mjs';
-import { handleTool } from '../lib/mcp-tools.mjs';
+import { HUMAN, runAs } from '../lib/identity.mjs';
+import { handleTool as rawTool } from '../lib/mcp-tools.mjs';
+
+const handleTool=(...args)=>runAs({role:'ai',reader:'aion'},()=>rawTool(...args));
 
 const PARAS = [
   '第一段，什么也没有。',
@@ -64,7 +67,7 @@ test('comment route keeps explicit selections and fixes quote-only ones', async 
   const bookId = setup(t);
   const post = async body => {
     const req = Readable.from([JSON.stringify(body)]);
-    Object.assign(req, { method: 'POST', url: `/v1/books/${bookId}/comment`, headers: {}, actor:{role:'human',scopes:['owner']} });
+    Object.assign(req, { method: 'POST', url: `/v1/books/${bookId}/comment`, headers: {}, actor:HUMAN });
     const res = { status: null, body: '', setHeader() {}, writeHead(s) { this.status = s; }, end(b = '') { this.body = String(b); } };
     await handleRequest(req, res);
     return { status: res.status, body: JSON.parse(res.body) };

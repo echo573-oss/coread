@@ -20,3 +20,12 @@
 .backup-controls button { margin:4px 5px 4px 0; font-size:12px; }.backup-import { display:block; font-size:13px; padding:8px 0; }.backup-import input { display:block; width:100%; margin-top:8px; font-size:12px; }.backup-preview { border:1px solid var(--line); padding:12px; border-radius:12px; font-size:12px; overflow-wrap:anywhere; }
 .session-clock { position:absolute; top:8px; left:50%; transform:translateX(-50%); z-index:12; font-size:11px; padding:3px 9px; border-radius:9px; background:#eee6f5dd; color:#493759; pointer-events:none; max-width:90%; }
 .session-clock.dark { background:#33273ddd; color:#eee4f5; }
+
+.cr-peek-button { position:absolute;bottom:24px;left:12px;z-index:18;min-height:44px;padding:0 12px;
+  border:0;border-radius:20px;background:transparent;color:inherit;font:inherit;font-size:12px;cursor:pointer; }
+.cr-peek-panel { position:absolute;z-index:30;bottom:74px;left:12px;width:min(360px,calc(100% - 24px));
+  max-height:min(420px,62vh);overflow:auto;padding:14px;border:1px solid;border-radius:16px;
+  box-shadow:0 8px 32px #1112;font-size:14px;line-height:1.65; }
+.cr-peek-panel header { display:flex;align-items:center;justify-content:space-between;gap:12px; }
+.cr-peek-panel button { min-height:44px;color:inherit;font:inherit;background:transparent;border:1px solid currentColor;border-radius:12px;padding:0 10px;cursor:pointer; }
+.cr-peek-panel section { margin:8px 0; }

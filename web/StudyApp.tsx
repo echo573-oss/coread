@@ -107,7 +107,7 @@ interface Book {
     finished_at?: string | null;
 }
 interface Paragraph { idx: number; content: string; }
-interface Comment { id: number; book_id: number; paragraph_idx: number; sel_end_para_idx: number | null; sel_start_idx: number | null; sel_end_idx: number | null; selected_text: string | null; from_who: string; visibility?: 'private' | 'shared'; author_role?: 'human' | 'ai'; content: string; created_at: string; reply_to: number | null; }
+interface Comment { id: number; book_id: number; paragraph_idx: number; sel_end_para_idx: number | null; sel_start_idx: number | null; sel_end_idx: number | null; selected_text: string | null; from_who: string; visibility?: 'private' | 'shared'; author_role?: 'human' | 'ai'; author_id?: string; display_name?: string; content: string; created_at: string; reply_to: number | null; }
 interface ReadingStats {
     today: string;
     today_seconds: number;
@@ -162,7 +162,7 @@ const STUDY_THEME_CSS = `
 `;
 
 const READER_PAGE_PADDING = '56px 28px calc(24px + env(safe-area-inset-bottom))';
-const READER_VERTICAL_PADDING_STATIC = 88;
+const READER_VERTICAL_PADDING_STATIC = 116;
 function getSafeAreaBottom(): number {
     if (typeof document === 'undefined') return 0;
     const probe = document.createElement('div');
@@ -230,13 +230,15 @@ const PROVISIONAL_WIN = 2500;
 // 或被清理→每次重开都重分页。localStorage 只作 IDB 不可用时的后手兜底。
 const idbOpen = (): Promise<IDBDatabase | null> => new Promise((resolve) => {
     try {
-        const req = indexedDB.open(`study-reader-cache-${localStorage.getItem('coread-cache-generation') || 'original'}`, 2);
+        const req = indexedDB.open(`study-reader-content-${localStorage.getItem('coread-cache-generation') || 'original'}`, 3);
         req.onupgradeneeded = () => {
             const db = req.result;
             if (!db.objectStoreNames.contains('pagebreaks')) db.createObjectStore('pagebreaks');
             if (!db.objectStoreNames.contains('paragraphs')) db.createObjectStore('paragraphs');
+            else req.transaction?.objectStore('paragraphs').delete(IDBKeyRange.bound('comments-v1-', 'comments-v1-\uffff'));
         };
-        req.onsuccess = () => resolve(req.result);
+        req.onblocked = () => resolve(null);
+        req.onsuccess = () => {req.result.onversionchange=()=>req.result.close();resolve(req.result);};
         req.onerror = () => resolve(null);
     } catch { resolve(null); }
 });
@@ -279,9 +281,6 @@ const idbGetParas = (key: string): Promise<string | null> =>
             req.onerror = () => resolve(null);
         } catch { resolve(null); }
     }));
-const cacheComments = (bookId: number, list: Comment[]) => {
-    idbSetParas(`comments-v1-${bookId}`, JSON.stringify(list)).catch(() => {});
-};
 const idbSetParas = (key: string, value: string): Promise<boolean> =>
     idbOpen().then(db => new Promise<boolean>((resolve) => {
         if (!db) return resolve(false);
@@ -471,7 +470,14 @@ const StudyApp: React.FC = () => {
     const batchFileRef = useRef<HTMLInputElement>(null);
     const [showBar, setShowBar] = useState(false);
     const [fabVisible, setFabVisible] = useState(false);
-    const [shareDraft,setShareDraft]=useState(false);
+    const [shareDraft,setShareDraft]=useState(true);
+    const [pendingNotes,setPendingNotes]=useState<{count:number;hints:{id:number}[]}>({count:0,hints:[]});
+    const [showPeek,setShowPeek]=useState(false);
+    const [revealed,setRevealed]=useState<{id:number;comments:Comment[]}|null>(null);
+    const [peekBusy,setPeekBusy]=useState(false);
+    const readingWrites=useRef(Promise.resolve());
+    const jumpEntry=useRef(Number(new URLSearchParams(location.search).get('book')));
+    const rawOffset=(text:string,visible:number)=>visible===0?0:visible+text.length-stripHeading(text).length;
     useEffect(()=>{api.settings().then(d=>{setHumanName(d.human);setAiName(d.ai);localStorage.setItem('coread-human-name',d.human);localStorage.setItem('coread-ai-name',d.ai);}).catch(()=>{});},[]);
     const [humanName, setHumanName] = useState(() => localStorage.getItem('coread-human-name') || '知');
     const [aiName, setAiName] = useState(() => localStorage.getItem('coread-ai-name') || '岚');
@@ -702,36 +708,32 @@ const StudyApp: React.FC = () => {
         mode === 'reading' && !readingLoading && allParas.length > 0 && !showSettings && statsPhase === 'closed');
 
 
-    const lastCommentIds = useRef('');
-    useEffect(() => {
-        if (mode !== 'reading' || !activeBook) return;
-        const interval = setInterval(async () => {
-            try {
-                const d = await api.fetchBookDetail(activeBook.id, page);
-                if (d.comments) {
-                    const newIds = d.comments.map((c: any) => c.id).join(',');
-                    if (newIds !== lastCommentIds.current) {
-                        lastCommentIds.current = newIds;
-                        startTransition(() => {
-                            const mergeComments = (prev: Comment[]) => {
-                                const merged = new Map(prev.map(c => [c.id, c]));
-                                d.comments.forEach((cmt: Comment) => {
-                                    const tempDup = Array.from(merged.values()).find(c => c.id !== cmt.id && c.content === cmt.content && c.from_who === cmt.from_who && c.paragraph_idx === cmt.paragraph_idx && c.reply_to === cmt.reply_to && Math.abs(new Date(c.created_at).getTime() - new Date(cmt.created_at).getTime()) < 10000);
-                                    if (tempDup) merged.delete(tempDup.id);
-                                    merged.set(cmt.id, cmt);
-                                });
-                                return Array.from(merged.values());
-                            };
-                            const bookId = activeBook.id;
-                            setAllComments(prev => { const u = mergeComments(prev); cacheComments(bookId, u); return u; });
-                            setComments(mergeComments);
-                        });
-                    }
-                }
-            } catch {}
-        }, 3000);
-        return () => clearInterval(interval);
-    }, [mode, activeBook?.id, page]);
+    // Replace snapshots rather than merging: withdrawal, deletion and shelf removal must clear old notes.
+    const noteRequest=useRef(0);
+    const refreshNotes=async(bookId:number, peekId?:number)=>{
+        const rid=++noteRequest.current;
+        const opening=openRequest.current;
+        const [notes,pending,peek]=await Promise.allSettled([
+            api.fetchNotes(bookId),api.pendingNotes(bookId),peekId ? api.revealNote(bookId,peekId):Promise.resolve(null),
+        ]);
+        if(rid!==noteRequest.current || openRequest.current!==opening) return;
+        const allowed:Comment[]=notes.status==='fulfilled' ? notes.value.comments : [];
+        startTransition(()=>{
+            setAllComments(allowed);setComments(allowed);
+            setActiveComments(prev=>prev.flatMap(c=>allowed.filter(fresh=>fresh.id===c.id)));
+            setReplyingTo(prev=>prev && !allowed.some(c=>c.id===prev.id) ? null : prev);
+            setPendingNotes(pending.status==='fulfilled'?pending.value:{count:0,hints:[]});
+            if(peekId) setRevealed(prev=>prev?.id===peekId && peek.status==='fulfilled' && peek.value
+                ? {id:peekId,comments:peek.value.comments}:null);
+        });
+    };
+    useEffect(()=>{
+        if(mode!=='reading' || !activeBook) return;
+        const refresh=()=>{ if(!document.hidden) void refreshNotes(activeBook.id,revealed?.id); };
+        const interval=setInterval(refresh,3000);
+        document.addEventListener('visibilitychange',refresh);
+        return ()=>{clearInterval(interval);document.removeEventListener('visibilitychange',refresh);};
+    },[mode,activeBook?.id,revealed?.id]);
 
     // Poll for new replies from the AI
     useEffect(() => {
@@ -896,7 +898,15 @@ const StudyApp: React.FC = () => {
 
     const loadBooks = async () => {
         setLoading(true); setError('');
-        try { const d = await api.fetchBooks(); setBooks(d.books || []); }
+        try {
+            const d = await api.fetchBooks();
+            setBooks(d.books || []);
+            if(Number.isSafeInteger(jumpEntry.current) && jumpEntry.current>0) {
+                const selected=(d.books||[]).find((book:Book)=>book.id===jumpEntry.current);
+                jumpEntry.current=0;
+                if(selected) void openBook(selected);
+            }
+        }
         catch (e: any) { setError(e.message); }
         setLoading(false);
     };
@@ -997,7 +1007,7 @@ const StudyApp: React.FC = () => {
     const openBook = async (book: Book) => {
         const requestId = ++openRequest.current;
         window.dispatchEvent(new Event('coread-pause'));
-        api.touchBookOpen(book.id).catch(() => {});
+        setPendingNotes({count:0,hints:[]});setShowPeek(false);setRevealed(null);setPeekBusy(false);
         setActiveBook(book); setMode('reading');
         setReadingLoading(true);
         setPage(1); setTotalPages(1); setPageBreaks([{ paraIndex: 0, offset: 0 }]); setPageFragments([]); setPaginateProgress(null);
@@ -1009,7 +1019,16 @@ const StudyApp: React.FC = () => {
         try {
             const totalParas = Math.max(1, book.total_paragraphs || 0);
             const paraCacheKey = `paras-v1-${book.id}`;
-            const commentCacheKey = `comments-v1-${book.id}`;
+            await readingWrites.current;
+            const saved = await api.bookmark(book.id);
+            if (requestId!==openRequest.current) return;
+            const restored=saved.bookmark;
+            const setSaved=(paras:Paragraph[])=>{
+                savedParaIdxRef.current=restored?.paragraph_idx ?? 0;
+                const source=paras.find(p=>p.idx===restored?.paragraph_idx)?.content;
+                const prefix=source ? source.length-stripHeading(source).length : 0;
+                savedParaOffsetRef.current=Math.max(0,(restored?.paragraph_offset ?? 0)-prefix);
+            };
             let cacheHit = false;
             // 段落内容也进 IndexedDB：二次打开跳过网络拉取（大书13万段逐块拉要约1-2分钟）
             try {
@@ -1019,13 +1038,7 @@ const StudyApp: React.FC = () => {
                     const parsed = JSON.parse(cached);
                     if (parsed.totalParas === totalParas && Array.isArray(parsed.paragraphs) && parsed.paragraphs.length > 0) {
                         setAllParas(parsed.paragraphs);
-                        const cachedComments = await idbGetParas(commentCacheKey);
-                        if (requestId !== openRequest.current) return;
-                        const comments = cachedComments ? JSON.parse(cachedComments) : [];
-                        setAllComments(comments);
-                        setComments(comments);
-                        savedParaIdxRef.current = book.current_paragraph_idx ?? 0;
-                        savedParaOffsetRef.current = book.current_paragraph_offset ?? 0;
+                        setSaved(parsed.paragraphs);
                         cacheHit = true;
                     }
                 }
@@ -1033,15 +1046,10 @@ const StudyApp: React.FC = () => {
             if (!cacheHit) {
                 // 全书分块拉取：小书1块、大书多块（避免单次大响应内存峰值，也修掉9999段截断）；批注随块增量合并
                 const rawParas: Paragraph[] = [];
-                const fetchedComments: Comment[] = [];
-                const seenCommentIds = new Set<number>();
                 for (let start = 0; start < totalParas; start += PARA_FETCH_CHUNK) {
                     const d = await api.fetchBookSlice(book.id, start, PARA_FETCH_CHUNK);
                     if (requestId !== openRequest.current) return;
                     rawParas.push(...(d.paragraphs || []));
-                    for (const cmt of (d.comments || []) as Comment[]) {
-                        if (!seenCommentIds.has(cmt.id)) { seenCommentIds.add(cmt.id); fetchedComments.push(cmt); }
-                    }
                     if ((d.paragraphs || []).length < PARA_FETCH_CHUNK) break;
                 }
                 const isEpubJunk = (s: string) => /^(1UR057|Cover|封面|插图|导航|书名页|制作信息|Contents|[A-Z0-9]{3,10}(-\d+)?)$/.test(s.trim());
@@ -1057,16 +1065,13 @@ const StudyApp: React.FC = () => {
                     return true;
                 });
                 setAllParas(filtered);
-                setAllComments(fetchedComments);
-                setComments(fetchedComments);
-                savedParaIdxRef.current = book.current_paragraph_idx ?? 0;
-                savedParaOffsetRef.current = book.current_paragraph_offset ?? 0;
+                setSaved(filtered);
                 // 有内容时loading由分页effect跳页完成后关闭——这里提前关会先露出第1页再跳（闪烁）
                 if (filtered.length === 0) setReadingLoading(false);
                 idbSetParas(paraCacheKey, JSON.stringify({ paragraphs: filtered, totalParas })).catch(() => {});
-                idbSetParas(commentCacheKey, JSON.stringify(fetchedComments)).catch(() => {});
             }
         } catch (e: any) { if (requestId === openRequest.current) { toast(`加载失败: ${e.message}`); setReadingLoading(false); } }
+        if(requestId===openRequest.current) void refreshNotes(book.id);
         api.fetchBookToc(book.id).then(d => { if (requestId === openRequest.current) setTocChapters(d.chapters || []); }).catch(() => {});
     };
 
@@ -1106,7 +1111,7 @@ const StudyApp: React.FC = () => {
     // 同书只存一份分页缓存，value里带测量时的尺寸，读取时容差校验。
     // 不能把精确像素拼进key：手机WebView每次打开视口差±几px，key永远miss，导致每次进书全书重新measure。
     const prevAssistSigRef = useRef<string | null>(null);
-    const paginationCacheKey = activeBook ? `pagebreaks-v3-${activeBook.id}-fs${readerFontSize}${assistSig ? `-a${assistSig}` : ''}` : '';
+    const paginationCacheKey = activeBook ? `pagebreaks-v4-${activeBook.id}-fs${readerFontSize}${assistSig ? `-a${assistSig}` : ''}` : '';
     const imgHeightCache = useRef<Map<string, number>>(new Map());
 
     // 与 renderAssistText 同结构（词 span + 裸文本标点），分页量出来的才和显示一致
@@ -1205,11 +1210,12 @@ const StudyApp: React.FC = () => {
                 if (!activeBook || resolvedBreaks.length === 0) return;
                 const serverBreaks = resolvedBreaks.map(b => {
                     const para = allParas[b.paraIndex];
-                    return para ? { paragraph_idx: para.idx, offset: b.offset } : null;
+                    return para ? { paragraph_idx: para.idx, offset: rawOffset(para.content,b.offset) } : null;
                 }).filter(Boolean);
                 if (serverBreaks.length === 0) return;
                 api.syncBookPagination(activeBook.id, {
                     version: 1,
+                    raw_offsets: true,
                     source_paragraph_count: activeBook.total_paragraphs,
                     paragraph_ids: allParas.map(p => p.idx),
                     breaks: serverBreaks,
@@ -1514,7 +1520,7 @@ const StudyApp: React.FC = () => {
                 try {
                     for (let i = localStorage.length - 1; i >= 0; i--) {
                         const k = localStorage.key(i);
-                        if (k && k.startsWith('pagebreaks-') && !k.startsWith('pagebreaks-v3-')) localStorage.removeItem(k);
+                        if (k && k.startsWith('pagebreaks-') && !k.startsWith('pagebreaks-v4-')) localStorage.removeItem(k);
                     }
                 } catch {}
                 const idbOk = await idbSet(paginationCacheKey, payload);
@@ -1528,7 +1534,7 @@ const StudyApp: React.FC = () => {
                         try {
                             for (let i = localStorage.length - 1; i >= 0; i--) {
                                 const k = localStorage.key(i);
-                                if (k && k.startsWith('pagebreaks-v3-') && k !== paginationCacheKey) localStorage.removeItem(k);
+                                if (k && k.startsWith('pagebreaks-v4-') && k !== paginationCacheKey) localStorage.removeItem(k);
                             }
                             localStorage.setItem(paginationCacheKey, payload);
                         } catch {}
@@ -1549,6 +1555,22 @@ const StudyApp: React.FC = () => {
         return () => { cancelled = true; if (startTimer) clearTimeout(startTimer); };
     }, [mode, allParas, readerContentWidth, readerSize.height, readerFontSize, activeBook?.id, activeBook?.total_paragraphs, assistSig]);
 
+    const buildFragments = (p: number): PageFragment[] => {
+            const start = pageBreaks[p - 1] || { paraIndex: 0, offset: 0 };
+            const end = p < pageBreaks.length ? pageBreaks[p] : { paraIndex: allParas.length, offset: 0 };
+            const out: PageFragment[] = [];
+            for (let i = start.paraIndex; i < end.paraIndex || (i === end.paraIndex && end.offset > 0); i++) {
+                const para = allParas[i];
+                if (!para) continue;
+                const text = stripHeading(para.content);
+                const from = i === start.paraIndex ? start.offset : 0;
+                const to = i === end.paraIndex ? end.offset : text.length;
+                if (to <= from) continue;
+                out.push({ ...para, content: text.slice(from, to), sourceIdx: i, startOffset: from, endOffset: to, isPartialStart: from > 0, isPartialEnd: to < text.length });
+            }
+            return out;
+        };
+
     useEffect(() => {
         if (allParas.length === 0 || pageBreaks.length === 0) {
             setPageFragments([]);
@@ -1564,21 +1586,6 @@ const StudyApp: React.FC = () => {
         }
         // 双页时左页永远是奇数页，跳转落到偶数页就退一页，两页一起摊开
         if (spread && page % 2 === 0) { setPage(page - 1); return; }
-        const buildFragments = (p: number): PageFragment[] => {
-            const start = pageBreaks[p - 1] || { paraIndex: 0, offset: 0 };
-            const end = p < pageBreaks.length ? pageBreaks[p] : { paraIndex: allParas.length, offset: 0 };
-            const out: PageFragment[] = [];
-            for (let i = start.paraIndex; i < end.paraIndex || (i === end.paraIndex && end.offset > 0); i++) {
-                const para = allParas[i];
-                if (!para) continue;
-                const text = stripHeading(para.content);
-                const from = i === start.paraIndex ? start.offset : 0;
-                const to = i === end.paraIndex ? end.offset : text.length;
-                if (to <= from) continue;
-                out.push({ ...para, content: text.slice(from, to), sourceIdx: i, startOffset: from, endOffset: to, isPartialStart: from > 0, isPartialEnd: to < text.length });
-            }
-            return out;
-        };
         const fragments = buildFragments(page);
         const right = spread && page < pageBreaks.length ? buildFragments(page + 1) : [];
         setPageFragments(fragments);
@@ -1600,26 +1607,29 @@ const StudyApp: React.FC = () => {
         } else {
             currentParaIdxRef.current = null;
         }
-        // 进度存锚点：转屏后页首变了，读到的位置没变；新书分页落地前（savedParaIdxRef 还在）不存，免得把进度冲成第1页
-        if (activeBook && visibleParas.length > 0 && savedParaIdxRef.current === null) {
-            const pos = anchorPosRef.current ?? (firstFrag ? { idx: allParas[firstFrag.sourceIdx].idx, off: firstFrag.startOffset } : { idx: visibleParas[0].idx, off: 0 });
-            api.updateBookProgress(activeBook.id, pos.idx, pos.off).catch(() => {});
-        }
     }, [page, pageBreaks, allParas, allComments, activeBook?.id, spread]);
 
-    const autoFinishRef = useRef<number | null>(null);
     const goPage = (delta: number) => {
-        if (!activeBook) return;
+        if (!activeBook || readingLoading) return;
         let next = Math.max(1, Math.min(totalPages, page + delta * (spread ? 2 : 1)));
         if (spread && next % 2 === 0) next -= 1;
-        if (next !== page) {
-            setActiveComments([]); setCommentingIdx(null); setSelRange(null); setFloatingBar(null);
-            setPage(next);
-            if (next + (spread ? 1 : 0) >= totalPages && totalPages > 1 && autoFinishRef.current !== activeBook.id) {
-                autoFinishRef.current = activeBook.id;
-                api.markBookFinished(activeBook.id, localDateString()).catch(() => {});
-            }
-        }
+        const id = activeBook.id;
+        const opening = openRequest.current;
+        const lastPage = page + (spread ? 1 : 0) >= totalPages;
+        // Forward turns mark only the fragments actually left behind. No range goes across a chapter jump.
+        if(next===page && !(delta>0 && lastPage && !provisionalRangeRef.current)) return;
+        const destination=buildFragments(next)[0];
+        if(!destination) return;
+        const ranges=delta>0 ? [...buildFragments(page),...(spread && page<totalPages?buildFragments(page+1):[])]
+            .map(f=>({paragraph_idx:f.idx,start_offset:rawOffset(allParas[f.sourceIdx].content,f.startOffset),
+                end_offset:rawOffset(allParas[f.sourceIdx].content,f.endOffset)})) : [];
+        const bookmark={paragraph_idx:destination.idx,paragraph_offset:rawOffset(allParas[destination.sourceIdx].content,destination.startOffset)};
+        setActiveComments([]);setCommentingIdx(null);setSelRange(null);setFloatingBar(null);setShowPeek(false);setRevealed(null);
+        setPage(next);
+        readingWrites.current=readingWrites.current.then(async()=>{
+            await api.readingTurn(id,bookmark,ranges);
+            if(opening===openRequest.current) void refreshNotes(id);
+        }).catch(()=>{if(opening===openRequest.current) toast('没能保存阅读位置，请再翻一页试试');});
     };
 
     const stepLine = (delta: 1 | -1) => {
@@ -1747,26 +1757,18 @@ const StudyApp: React.FC = () => {
             const result = await api.addBookComment(activeBook.id, {
                 paragraph_idx: commentingIdx, content: commentText.trim(), visibility: shareDraft ? 'shared' : 'private',
                 selected_text: selectedText || undefined,
-                sel_start_idx: selRange ? selRange.start : undefined,
-                sel_end_idx: selRange ? selRange.end : undefined,
+                sel_start_idx: selRange ? rawOffset(allParas.find(p=>p.idx===selRange.startPara)?.content||'',selRange.start) : undefined,
+                sel_end_idx: selRange ? rawOffset(allParas.find(p=>p.idx===selRange.endPara)?.content||'',selRange.end) : undefined,
                 sel_end_para_idx: selRange && selRange.endPara !== selRange.startPara ? selRange.endPara : undefined,
                 reply_to: replyingTo?.id || undefined,
+                revealed: replyingTo && revealed?.comments.some(c=>c.id===replyingTo.id) ? true : undefined,
             } as any);
-            const newComment: Comment = {
-                id: result?.id ?? Date.now(), book_id: activeBook.id, paragraph_idx: commentingIdx,
-                sel_start_idx: selRange?.start ?? null, sel_end_idx: selRange?.end ?? null,
-                sel_end_para_idx: selRange && selRange.endPara !== selRange.startPara ? selRange.endPara : null,
-                selected_text: selectedText || null, from_who: 'human', author_role: 'human', visibility: result.visibility,
-                content: commentText.trim(), created_at: new Date().toISOString(), reply_to: replyingTo?.id ?? null,
-            };
             const pageToRestore = replyPageRef.current ?? page;
             replyPageRef.current = null;
             suppressPageJumpRef.current = true;
-            setCommentText(''); setShareDraft(false); setSelectedText(''); setSelRange(null); setReplyingTo(null);
+            setCommentText(''); setShareDraft(true); setSelectedText(''); setSelRange(null); setReplyingTo(null);
             setActiveComments([]); setCommentingIdx(null);
-            setComments(prev => [...prev, newComment]);
-            const bookId = activeBook.id;
-            setAllComments(prev => { const u = [...prev, newComment]; cacheComments(bookId, u); return u; });
+            await refreshNotes(activeBook.id,revealed?.id);
             setPage(pageToRestore);
             setTimeout(() => { suppressPageJumpRef.current = false; }, 500);
         } catch (e: any) { toast(`批注失败: ${e.message}`); }
@@ -1775,25 +1777,17 @@ const StudyApp: React.FC = () => {
 
     const handleVisibility = async (cmt:Comment) => {
         const visibility:'private'|'shared'=cmt.visibility==='shared'?'private':'shared';
-        if(visibility==='shared' && !window.confirm('将这条批注和全部回复分享给 '+aiName+'？'))return;
-        try{
+        try {
             await api.shareThread(cmt.id,visibility);
-            const ids=new Set([cmt.id]);let changed=true;
-            while(changed){changed=false;for(const row of allComments)if(row.reply_to && ids.has(row.reply_to) && !ids.has(row.id)){ids.add(row.id);changed=true;}}
-            const update=(rows:Comment[])=>rows.map(c=>ids.has(c.id)?{...c,visibility}:c);
-            setAllComments(prev=>{const next=update(prev);cacheComments(cmt.book_id,next);return next;});setComments(update);setActiveComments(update);
-            toast(visibility==='shared'?'已分享':'后续仅自己可见；之前已分享的内容无法从对方上下文撤回');
-        }catch{toast('修改可见性失败');}
+            await refreshNotes(cmt.book_id);
+            toast(visibility==='shared'?'已改为共读可见':'已改为仅自己可见');
+        } catch {toast('修改可见性失败');}
     };
-
-    const handleDeleteComment = async (cmt: Comment) => {
+    const handleDeleteComment=async(cmt:Comment)=>{
         try {
             await api.deleteBookComment(cmt.id);
-            setComments(prev => prev.filter(x => x.id !== cmt.id));
-            const bookId = cmt.book_id;
-            setAllComments(prev => { const u = prev.filter(x => x.id !== cmt.id); cacheComments(bookId, u); return u; });
-            setActiveComments(prev => prev.filter(x => x.id !== cmt.id));
-        } catch (e: any) { toast(`删除失败: ${e.message}`); }
+            await refreshNotes(cmt.book_id);
+        } catch(e:any) {toast(`删除失败：${e.message}`);}
     };
 
     const handleExport = () => {
@@ -1805,8 +1799,8 @@ const StudyApp: React.FC = () => {
         try {
             await api.deleteBook(bookId);
             // 删书连缓存一起清（分页+段落+批注）
-            try { localStorage.removeItem(`pagebreaks-v3-${bookId}`); } catch {}
-            idbDel(`pagebreaks-v3-${bookId}`);
+            try { localStorage.removeItem(`pagebreaks-v4-${bookId}`); } catch {}
+            idbDel(`pagebreaks-v4-${bookId}`);
             idbDelParas(`paras-v1-${bookId}`);
             idbDelParas(`comments-v1-${bookId}`);
             setConfirmDelete(null); loadBooks();
@@ -1905,9 +1899,8 @@ const StudyApp: React.FC = () => {
         window.dispatchEvent(new Event('coread-pause'));
         setMode('shelf'); setActiveBook(null); setParagraphs([]); setComments([]);
         setActiveComments([]); setSelRange(null); setFloatingBar(null); setShowToc(false); setTocChapters([]);
-        setReturnPoint(null);
-        loadBooks();
-        loadBooks();
+        setReturnPoint(null);setShowPeek(false);setRevealed(null);
+        void readingWrites.current.then(loadBooks);
     };
 
     const commentsForPara = (idx: number) => comments.filter(x => {
@@ -1945,10 +1938,11 @@ const StudyApp: React.FC = () => {
         return { positioned, pieces };
     };
 
+    const noteInk=(note:Comment)=>note.author_id==='connor' ? '#ad788b'
+        : note.author_role==='ai' ? c.shenColor : '#75856a';
     const highlightSpan = (key: string, h: Comment, paraIdx: number, positioned: Comment[], textLen: number, hStart: number, hEnd: number, showDot: boolean, children: React.ReactNode) => {
-        const isShen = h.from_who.toLowerCase() === 'ai' || h.from_who.toLowerCase() === aiName.toLowerCase();
-        const hlBg = isShen ? c.shenHL : c.tongHL;
-        const dotColor = isShen ? c.shenColor : c.tongColor;
+        const dotColor=noteInk(h);
+        const hlBg=h.author_id==='connor'?'rgba(173,120,139,.28)':h.author_role==='ai'?c.shenHL:'rgba(117,133,106,.27)';
         return (
             <span key={key}
                 onClick={(e) => {
@@ -2113,8 +2107,7 @@ const StudyApp: React.FC = () => {
                                             {blockComments.length > 0 && (
                                                 <div style={{ position: 'absolute', left: -16, top: (readerFontSize * assistSpacing(1.85, 0.3, readerFontSize, assistSpacingLv).lineHeight - 8) / 2, display: 'flex', flexDirection: 'column', gap: 4 }}>
                                                     {blockComments.map(cmt => {
-                                                        const isShen = cmt.from_who.toLowerCase() === 'ai' || cmt.from_who.toLowerCase() === aiName.toLowerCase();
-                                                        const color = isShen ? c.shenColor : c.tongColor;
+                                                        const color=noteInk(cmt);
                                                         return (
                                                             <span key={cmt.id} onClick={(e) => { e.stopPropagation(); const allR: Comment[] = []; const findR = (ids: number[]) => { const f = comments.filter(r => r.reply_to && ids.includes(r.reply_to)); if (f.length) { allR.push(...f); findR(f.map(x => x.id)); } }; findR([cmt.id]); setActiveComments(prev => prev.length > 0 && prev[0]?.id === cmt.id ? [] : [cmt, ...allR]); }}
                                                                 style={{ width: 8, height: 8, borderRadius: '50%', background: color, cursor: 'pointer', display: 'inline-block', opacity: 0.7 }} />
@@ -2411,7 +2404,7 @@ const StudyApp: React.FC = () => {
                             {selectedText.length > 160 ? selectedText.slice(0, 160) + '...' : selectedText}
                         </div>
                     )}
-                    {!replyingTo && <label style={{display:'flex',gap:8,alignItems:'center',fontSize:12,marginBottom:8,color:readerNightMode?'#bbb':'#666'}}><input type="checkbox" checked={shareDraft} onChange={e=>setShareDraft(e.target.checked)}/>分享给 {aiName}（不勾选则仅自己可见）</label>}
+                    {!replyingTo && <label style={{display:'flex',gap:8,alignItems:'center',fontSize:12,marginBottom:8,color:readerNightMode?'#bbb':'#666'}}><input type="checkbox" checked={shareDraft} onChange={e=>setShareDraft(e.target.checked)}/>共读可见（不勾选则仅自己可见）</label>}
                     <textarea value={commentText} onChange={e => setCommentText(e.target.value)} placeholder="写下你的想法..."
                         style={{ width: '100%', minHeight: 72, border: 'none', background: 'transparent', fontSize: 14, color: readerNightMode ? '#ddd' : '#444', resize: 'none', outline: 'none', lineHeight: 1.6 }} autoFocus />
                     <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 10 }}>
@@ -2446,7 +2439,7 @@ const StudyApp: React.FC = () => {
                             return (
                                 <div key={ac.id} style={{ marginLeft: indent ? 28 : 0, marginBottom: 12, paddingBottom: 12, borderBottom: indent ? 'none' : `1px solid ${dividerColor}` }}>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-                                        <span style={{ fontSize: 12, fontWeight: 600, color: inkColor }}>{displayName(ac.from_who)}</span>
+                                        <span style={{ fontSize: 12, fontWeight: 600, color: inkColor }}>{ac.display_name || displayName(ac.from_who)}</span>
                                         <span style={{ fontSize: 10, color: subColor }}>{ac.created_at?.slice(0, 16).replace('T', ' ')}</span>
                                     </div>
                                     {ac.selected_text && (
@@ -2456,9 +2449,9 @@ const StudyApp: React.FC = () => {
                                     )}
                                     <div style={{ fontSize: 14, color: readerNightMode ? '#ddd' : 'hsl(40,8%,22%)', lineHeight: 1.7, marginBottom: 8 }}>{ac.content}</div>
                                     <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                                        {!ac.reply_to && <button onClick={()=>handleVisibility(ac)} style={{background:'none',border:'1px solid #aaa',borderRadius:10,padding:'4px 10px',fontSize:11,color:inkColor,cursor:'pointer'}}>{ac.visibility==='shared'?'已分享 · 撤回分享':'私密 · 分享给 '+aiName}</button>}
+                                        {ac.author_id==='user' && <button onClick={()=>handleVisibility(ac)} style={{background:'none',border:'1px solid #aaa',borderRadius:10,padding:'4px 10px',fontSize:11,color:inkColor,cursor:'pointer'}}>{ac.visibility==='shared'?'已分享 · 撤回分享':'私密 · 改为共读'}</button>}
                                         <button onClick={() => { replyPageRef.current = page; setReplyingTo(ac); setCommentingIdx(ac.paragraph_idx); setCommentText(''); }} style={{ background: 'none', border: `1px solid ${dividerColor}`, borderRadius: 10, padding: '4px 14px', fontSize: 11, color: inkColor, cursor: 'pointer' }}>回复</button>
-                                        {!isShen && (
+                                        {ac.author_id==='user' && (
                                             <button onClick={() => handleDeleteComment(ac)} style={{ background: 'none', border: `1px solid ${readerNightMode ? 'rgba(255,100,100,.2)' : 'rgba(200,100,100,.2)'}`, borderRadius: 10, padding: '4px 14px', fontSize: 11, color: readerNightMode ? '#c88' : '#d88', cursor: 'pointer' }}>删除</button>
                                         )}
                                     </div>
@@ -2567,6 +2560,32 @@ const StudyApp: React.FC = () => {
                     }}>
                         {spread && page < totalPages ? `${page}-${page + 1}` : page} / {totalPages} 页
                     </div>
+
+                    {pendingNotes.count>0 && !readingLoading && (
+                        <button className="cr-peek-button" type="button" onClick={()=>{setShowPeek(!showPeek);setRevealed(null);}}>
+                            前面有 {pendingNotes.count} 处笔记 · 偷看一眼
+                        </button>
+                    )}
+                    {showPeek && <aside className="cr-peek-panel" role="region" aria-label="偷看共读笔记"
+                        style={{background:readerNightMode?'#252420':'#fffdf6',color:readerNightMode?'#eee':'#312f2c',borderColor:readerNightMode?'#56514a':'#e5ded1'}}>
+                        <header><strong>还没读到的共读笔记</strong><button type="button" onClick={()=>{setShowPeek(false);setRevealed(null);}}>关闭</button></header>
+                        <p>揭开笔记不会改变你的书签或已读范围。</p>
+                        {pendingNotes.hints.map((hint,index)=><section key={hint.id}>
+                            <button type="button" disabled={peekBusy} onClick={async()=>{
+                                if(!activeBook) return;
+                                const opening=openRequest.current;
+                                setPeekBusy(true);setRevealed(null);
+                                try {
+                                    const data=await api.revealNote(activeBook.id,hint.id);
+                                    if(opening===openRequest.current)setRevealed({id:hint.id,comments:data.comments});
+                                } catch{toast('这条笔记已经不可查看');}
+                                finally{setPeekBusy(false);}
+                            }}>揭开第 {index+1} 处</button>
+                            {revealed?.id===hint.id && revealed.comments.map(note=><p key={note.id}>
+                                <b>{note.display_name || displayName(note.from_who)}：</b>{note.content}
+                            </p>)}
+                        </section>)}
+                    </aside>}
 
                     {/* ≡ floating button */}
                     <button onClick={(e) => { e.stopPropagation(); openReaderMenu(); }} style={{
@@ -3351,7 +3370,7 @@ const StudyApp: React.FC = () => {
                                     style={{ padding: '10px 18px', cursor: 'pointer', borderBottom: `1px solid ${readerNightMode ? 'rgba(255,255,255,0.05)' : 'rgba(60,55,45,0.06)'}` }}>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 5 }}>
                                         <span style={{ width: 22, height: 22, borderRadius: '50%', background: readerNightMode ? 'rgba(255,255,255,0.12)' : 'rgba(60,55,45,0.10)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 600, color: nInk2 }}>{displayName(cm.from_who).charAt(0)}</span>
-                                        <span style={{ fontSize: 12, color: nInk2 }}>{displayName(cm.from_who)} · 批注</span>
+                                        <span style={{ fontSize: 12, color: nInk2 }}>{cm.display_name || displayName(cm.from_who)} · 批注</span>
                                         <span style={{ fontSize: 11, color: nInk2, marginLeft: 'auto' }}>{fmtTime(cm.created_at)}</span>
                                     </div>
                                     {cm.selected_text && (

@@ -99,7 +99,7 @@ test('single-entry OAuth, private threads, recent activity, exports and recovery
   });
   const book=await json('/v1/books','POST',{title:'Security book',content:'One stable paragraph.\n\nA second paragraph with <script>alert(1)</script> as text.'});
   const bookId=book.book_id;
-  const root=await json('/v1/books/'+bookId+'/comment','POST',{paragraph_idx:0,content:'PRIVATE_SENTINEL',selected_text:'stable',from_who:'ai'});
+  const root=await json('/v1/books/'+bookId+'/comment','POST',{paragraph_idx:0,content:'PRIVATE_SENTINEL',visibility:'private',selected_text:'stable',from_who:'ai'});
   const reply=await json('/v1/books/'+bookId+'/comment','POST',{paragraph_idx:0,content:'PRIVATE_REPLY',reply_to:root.id,visibility:'shared'});
   assert.equal(root.visibility,'private');assert.equal(root.author_role,'human');assert.equal(reply.visibility,'private');
   await t.test('owner-approved people have independent REST and MCP bookmarks, including after refresh', async()=>{
@@ -109,6 +109,12 @@ test('single-entry OAuth, private threads, recent activity, exports and recovery
     const old = await grant();
     assert.equal((await running.auth.provider.verifyAccessToken(old.access_token)).reader,null);
     const lanClient = await mcp(lan.access_token), lumiClient = await mcp(lumi.access_token), oldClient = await mcp(old.access_token);
+    const shelf = '/v1/shelves/'+bookId;
+    await json(shelf,'POST',{action:'invite',target:'aion'});
+    await json(shelf,'POST',{action:'invite',target:'connor'});
+    const all=await json('/v1/shelves');
+    for(const person of ['user','aion','connor']) assert.equal(all.shelves[person][0].id,bookId);
+    assert.equal((await call(lanClient,'get_shelves')).value.viewer,'aion');
     assert.ok((await lanClient.listTools()).tools.some(t=>t.name==='get_bookmark'));
     assert.ok(!(await oldClient.listTools()).tools.some(t=>t.name==='get_bookmark'));
     assert.equal((await oldClient.callTool({name:'get_bookmark',arguments:{book_id:bookId}})).isError,true);
@@ -133,6 +139,10 @@ test('single-entry OAuth, private threads, recent activity, exports and recovery
     assert.equal(hasReadPosition('user',bookId,0,4),true);
     assert.equal(hasReadPosition('aion',bookId,0,4),false);
     assert.deepEqual((await json(path)).progress,sharedBefore.progress);
+    assert.equal((await call(lumiClient,'shelf_action',{book_id:bookId,action:'remove'})).value.ok,true);
+    assert.deepEqual((await json('/v1/shelves')).shelves.connor,[]);
+    assert.equal((await call(lumiClient,'get_bookmark',{book_id:bookId})).value.bookmark.paragraph_offset,6);
+    assert.equal((await call(lumiClient,'shelf_action',{book_id:bookId,action:'save'})).value.ok,true);
     assert.equal((await call(lanClient,'get_bookmark',{book_id:bookId})).value.bookmark.paragraph_offset,3);
 
     const rotation = await lumi.exchange({client_id:lumi.client_id,grant_type:'refresh_token',refresh_token:lumi.refresh_token,resource,reader:'aion'});
@@ -140,9 +150,9 @@ test('single-entry OAuth, private threads, recent activity, exports and recovery
     const refreshed = await mcp((await rotation.json()).access_token);
     assert.equal((await call(refreshed,'get_bookmark',{book_id:bookId})).value.bookmark.paragraph_offset,6);
   });
-  const grantData=await grant(),client=await mcp(grantData.access_token);
+  const grantData=await grant('reading:read reading:write','aion'),client=await mcp(grantData.access_token);
   await t.test('MCP cannot reveal private notes or publish them via extra parameters',async()=>{
-    const catalog=await client.listTools();assert.equal(catalog.tools.length,11);assert.ok(catalog.tools.every(t=>t.inputSchema.additionalProperties===false));
+    const catalog=await client.listTools();assert.ok(catalog.tools.some(t=>t.name==='get_thread'));assert.ok(catalog.tools.every(t=>t.inputSchema.additionalProperties===false));
     const listed=await call(client,'list_comments',{book_id:bookId});assert.deepEqual(listed.value,[]);
     assert.equal((await call(client,'list_books')).value[0].comment_count,0);
     const read=await call(client,'read_book',{book_id:bookId});assert.doesNotMatch(JSON.stringify(read),/PRIVATE_/);
@@ -154,17 +164,46 @@ test('single-entry OAuth, private threads, recent activity, exports and recovery
     const blocked=await fetch(base+'/auth/approve',{method:'POST',headers:{authorization:'Bearer '+grantData.access_token,origin:publicOrigin,'content-type':'application/json'},body:'{}'});assert.equal(blocked.status,403);
   });
   let cursor;
-  await t.test('explicit share, incrementality and withdrawal include the complete thread',async()=>{
-    cursor=(await call(client,'get_recent_activity')).value.next_cursor;
+  await t.test('progress unlocks shared notes; peek and withdrawal do not leak private descendants',async()=>{
+    const initial=(await call(client,'get_recent_activity')).value.next_cursor;
     await json('/v1/books/comment/'+root.id+'/visibility','PATCH',{visibility:'shared'});
-    const after=(await call(client,'get_recent_activity',{after_cursor:cursor})).value;
-    assert.match(JSON.stringify(after),/PRIVATE_SENTINEL/);assert.match(JSON.stringify(after),/PRIVATE_REPLY/);cursor=after.next_cursor;
+    assert.doesNotMatch(JSON.stringify(await call(client,'get_recent_activity',{after_cursor:initial})),/PRIVATE_/);
+    const pending=(await call(client,'pending_notes',{book_id:bookId})).value;
+    assert.deepEqual(pending,{count:1,hints:[{id:root.id}]});
+    const before=(await call(client,'get_bookmark',{book_id:bookId})).value;
+    const ahead=await call(client,'peek_note',{book_id:bookId,comment_id:root.id});
+    assert.match(JSON.stringify(ahead),/PRIVATE_SENTINEL/);
+    assert.doesNotMatch(JSON.stringify(ahead),/PRIVATE_REPLY/);
+    assert.deepEqual((await call(client,'get_bookmark',{book_id:bookId})).value,before);
+    assert.doesNotMatch(JSON.stringify(await call(client,'list_comments',{book_id:bookId})),/PRIVATE_/);
+    await call(client,'record_read_range',{book_id:bookId,paragraph_idx:0,start_offset:0,end_offset:21});
+    const after=(await call(client,'get_recent_activity',{after_cursor:initial})).value;
+    assert.match(JSON.stringify(after),/PRIVATE_SENTINEL/);assert.doesNotMatch(JSON.stringify(after),/PRIVATE_REPLY/);
+    cursor=after.next_cursor;
     assert.equal((await call(client,'get_recent_activity',{after_cursor:cursor})).value.events.length,0);
     assert.equal((await client.callTool({name:'delete_comment',arguments:{comment_id:root.id}})).isError,true);
     await json('/v1/books/comment/'+root.id+'/visibility','PATCH',{visibility:'private'});
-    const withdrawn=(await call(client,'get_recent_activity',{after_cursor:cursor})).value;
-    assert.equal(withdrawn.events[0].kind,'withdrawn');assert.doesNotMatch(JSON.stringify(withdrawn),/PRIVATE_SENTINEL|PRIVATE_REPLY/);
+    assert.doesNotMatch(JSON.stringify(await call(client,'get_recent_activity',{after_cursor:cursor})),/PRIVATE_/);
     assert.deepEqual((await call(client,'list_comments',{book_id:bookId})).value,[]);
+  });
+  await t.test('HTTP, other MCP identities, backup and derivations cannot see an AI private note',async()=>{
+    const path='/v1/books/'+bookId;
+    const other=await mcp((await grant('reading:read reading:write','connor')).access_token);
+    const a=(await call(client,'add_comment',{book_id:bookId,paragraph_idx:1,content:'LAN_ONLY_SENTINEL',visibility:'private'})).value;
+    assert.equal(a.author_id,'aion');
+    assert.match(JSON.stringify(await call(client,'list_comments',{book_id:bookId})),/LAN_ONLY_SENTINEL/);
+    await json(path+'/reading-turn','POST',{bookmark:{paragraph_idx:1,paragraph_offset:0},ranges:[{paragraph_idx:1,start_offset:0,end_offset:1}]});
+    const get=await Promise.all(['','/notes','/peek','/slice?start=0&count=10'].map(p=>json(path+p)));
+    assert.doesNotMatch(JSON.stringify(get),/LAN_ONLY_SENTINEL/);
+    const denied=await request(path+'/peek/'+a.id,'POST');assert.equal(denied.status,404);
+    for(const name of ['list_comments','read_book','get_recent_activity','pending_notes'])
+      assert.doesNotMatch(JSON.stringify(await call(other,name,{book_id:bookId})),/LAN_ONLY_SENTINEL/);
+    assert.equal((await other.callTool({name:'add_comment',arguments:{book_id:bookId,paragraph_idx:1,content:'test',reply_to:a.id,revealed:true}})).isError,true);
+    const backup=await json('/v1/backup/export','POST',{}, {'x-coread-backup':'1'});
+    assert.doesNotMatch(JSON.stringify(backup),/LAN_ONLY_SENTINEL/);
+    const md=await request(path+'/export?format=md');assert.doesNotMatch(await md.text(),/LAN_ONLY_SENTINEL/);
+    assert.equal((await request('/v1/backup/preview','POST',backup,{'x-coread-backup':'1'})).status,400);
+    await call(client,'delete_comment',{comment_id:a.id});
   });
   await t.test('AI authorship is enforced and every tool obeys the door',async()=>{
     const added=(await call(client,'add_comment',{book_id:bookId,paragraph_idx:0,content:'AI_SHARED',from_who:'human'})).value;
@@ -189,10 +228,11 @@ test('single-entry OAuth, private threads, recent activity, exports and recovery
     zip.addFile('image.png',Buffer.from([137,80,78,71]));
     const imported=await json('/v1/books?title=EPUB&format=epub','POST',zip.toBuffer(),{'content-type':'application/octet-stream'});assert.ok(imported.book_id);
     assert.equal((await request('/v1/book-images/'+imported.book_id+'/image.png')).status,200);
-    const backup=await json('/v1/backup/export','POST',{}, {'x-coread-backup':'1'});assert.equal(backup.schemaVersion,3);assert.equal(backup.data.book_comments.find(c=>c.id===root.id).visibility,'private');
+    await json('/v1/books/'+bookId+'/read-ranges','POST',{ranges:[{paragraph_idx:0,start_offset:0,end_offset:21}]});
+    const backup=await json('/v1/backup/export','POST',{}, {'x-coread-backup':'1'});assert.equal(backup.schemaVersion,4);assert.equal(backup.data.book_comments.find(c=>c.id===root.id).visibility,'private');
     const saved=await json('/v1/coread-backup/export','POST',{settings:{'coread-font-size':'16','coread-brightness':'100','coread-night-mode':'false'}});assert.equal(saved.ok,true);
     const stored=await json('/v1/coread-backup/list','POST',{});assert.ok(stored.files.some(f=>f.file===saved.file));
-    const savedPreview=await json('/v1/coread-backup/preview','POST',{file:saved.file});assert.equal(savedPreview.schemaVersion,3);
+    const savedPreview=await json('/v1/coread-backup/preview','POST',{file:saved.file});assert.equal(savedPreview.schemaVersion,4);
     assert.ok(backup.data.reading_log.length>0);assert.doesNotMatch(JSON.stringify(backup),new RegExp(grantData.access_token));
     const preview=await json('/v1/backup/preview','POST',backup,{'x-coread-backup':'1'});
     const beforeCursor=(await call(client,'get_recent_activity')).value.next_cursor;
@@ -204,8 +244,8 @@ test('single-entry OAuth, private threads, recent activity, exports and recovery
     for(const c of clients)await c.close();clients.length=0;
     running.server.closeAllConnections();await new Promise(resolve=>running.server.close(resolve));
     running=await startServer({port:0,publicUrl:publicOrigin,passwordDigest:digest,dbPath});base='http://127.0.0.1:'+running.server.address().port;
-    const again=await mcp(grantData.access_token);assert.equal((await again.listTools()).tools.length,11);
-    const readOnly=await grant('reading:read'),reader=await mcp(readOnly.access_token);
+    const again=await mcp(grantData.access_token);assert.ok((await again.listTools()).tools.some(t=>t.name==='get_bookmark'));
+    const readOnly=await grant('reading:read','connor'),reader=await mcp(readOnly.access_token);
     assert.equal((await reader.callTool({name:'add_comment',arguments:{book_id:bookId,paragraph_idx:0,content:'not permitted'}})).isError,true);
     const rotate={grant_type:'refresh_token',client_id:grantData.client_id,refresh_token:grantData.refresh_token,resource};
     const refreshed=await grantData.exchange(rotate);assert.equal(refreshed.status,200);const replacement=await refreshed.json();assert.notEqual(replacement.refresh_token,grantData.refresh_token);

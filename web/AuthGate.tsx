@@ -3,7 +3,7 @@ import { configureSession, ownerFetch } from './api';
 
 async function clearReadingCache(){
   for(const key of Object.keys(localStorage))if(key.startsWith('pagebreaks-')||key.startsWith('coread-cache-'))localStorage.removeItem(key);
-  if(indexedDB.databases)for(const db of await indexedDB.databases())if(db.name?.startsWith('study-reader-cache-'))indexedDB.deleteDatabase(db.name);
+  if(indexedDB.databases)for(const db of await indexedDB.databases())if(db.name && (db.name.startsWith('study-reader-cache-')||db.name.startsWith('study-reader-content-')))indexedDB.deleteDatabase(db.name);
 }
 export default function AuthGate({children}:{children:React.ReactNode}){
   const [ready,setReady]=useState(false),[signedIn,setSignedIn]=useState(false),[password,setPassword]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
@@ -11,6 +11,9 @@ export default function AuthGate({children}:{children:React.ReactNode}){
     const res=await fetch('/auth/session',{cache:'no-store',credentials:'same-origin'});
     if(!res.ok)throw Error('暂时无法连接共读室');
     const data=await res.json();configureSession(data.csrf||'');
+    if(data.authenticated && indexedDB.databases) {
+      try { for(const db of await indexedDB.databases()) if(db.name?.startsWith('study-reader-cache-')) indexedDB.deleteDatabase(db.name); } catch {}
+    }
     if(data.authenticated){localStorage.setItem('coread-cache-generation',data.cache_namespace);}
     setSignedIn(data.authenticated);setReady(true);
   };

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'coread-shell-v2';
+const CACHE_NAME = 'coread-shell-v3';
 const SHELL_FILES = ['/', '/manifest.webmanifest', '/coread-icon.svg'];
 
 self.addEventListener('install', event => {
@@ -17,7 +17,7 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   const request = event.request;
   const url = new URL(request.url);
-  if (request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/v1/')) return;
+  if (request.method !== 'GET' || url.origin !== self.location.origin || !(SHELL_FILES.includes(url.pathname)||url.pathname.startsWith('/assets/'))) return;
 
   event.respondWith(
     fetch(request)

@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { HUMAN } from '../lib/identity.mjs';
 import { Readable } from 'node:stream';
 import { handleRequest } from '../lib/routes.mjs';
 import { initDb, getDb } from '../lib/db.mjs';
-import { getBookmark, updateBookmark, recordReadRanges, hasReadPosition } from '../lib/reader-state.mjs';
+import { getBookmark, updateBookmark, recordReadRanges, recordReadingTurn, hasReadPosition } from '../lib/reader-state.mjs';
 import { exportBackup, previewBackup, restoreBackup, validateBackup } from '../lib/backup.mjs';
 
 const text = '# 标题✨📚';
@@ -61,10 +62,12 @@ test('real read ranges keep gaps, merge re-reading, and do not move the bookmark
   assert.equal(hasReadPosition('aion', 1, 2, 0), false, 'invalid batch must roll back');
 });
 
-test('v3 backup round-trips exact personal state; v2 retains its unassigned anchor', t => {
+test('v4 backup round-trips exact personal state; v2 retains its unassigned anchor', t => {
   library(t);
   const v2 = exportBackup();
   v2.schemaVersion = 2;
+  delete v2.data.reader_shelf;
+  for (const table of ['book_comments','reading_record_notes']) for (const row of v2.data[table]) delete row.author_id;
   delete v2.data.legacy_reader_progress;
   delete v2.data.reader_bookmarks;
   delete v2.data.reader_read_ranges;
@@ -76,7 +79,7 @@ test('v3 backup round-trips exact personal state; v2 retains its unassigned anch
   updateBookmark('connor', 1, position(0, 2));
   recordReadRanges('connor', 1, [range(3, 0, 3)]);
   const v3 = exportBackup();
-  assert.equal(v3.schemaVersion, 3);
+  assert.equal(v3.schemaVersion, 4);
   const invalid = structuredClone(v3);
   invalid.data.reader_read_ranges[0].end_offset = 100;
   assert.throws(() => validateBackup(invalid), { status: 400 });
@@ -89,12 +92,12 @@ test('v3 backup round-trips exact personal state; v2 retains its unassigned anch
   assert.equal(hasReadPosition('connor', 1, 3, 1), true);
 });
 
-test('leaving a shared reply does not call the room notification hook', async t => {
+test('shared notes and replies do not call an unscoped notification hook', async t => {
   library(t);
   const fired = [];
   async function write(body) {
     const req = Readable.from([JSON.stringify({ paragraph_idx: 0, content: '隔离回复', ...body })]);
-    Object.assign(req, { method: 'POST', url: '/v1/books/1/comment', headers: {}, actor: { role: 'human' } });
+    Object.assign(req, { method: 'POST', url: '/v1/books/1/comment', headers: {}, actor:HUMAN });
     let status, result;
     const res = { setHeader() {}, writeHead(code) { status = code; }, end(text) { result = JSON.parse(text); } };
     await handleRequest(req, res, { onComment: data => fired.push(data) });
@@ -104,5 +107,17 @@ test('leaving a shared reply does not call the room notification hook', async t 
   const note = await write({ visibility: 'shared' });
   const reply = await write({ reply_to: note.id });
   assert.equal(reply.visibility, 'shared');
-  assert.equal(fired.length, 1);
+  assert.equal(fired.length, 0);
+});
+
+test('reading turn is atomic across bookmark and source ranges', t => {
+  library(t);
+  updateBookmark('user',1,position(0,0));
+  assert.throws(()=>recordReadingTurn('user',1,position(3,1),[range(1,0,0),range(2,0,999)]),{status:400});
+  assert.equal(getBookmark('user',1).paragraph_idx,0);
+  assert.equal(hasReadPosition('user',1,1,0),false);
+  recordReadingTurn('user',1,position(3,1),[range(0,0,text.length)]);
+  assert.equal(getBookmark('user',1).paragraph_idx,3);
+  assert.equal(hasReadPosition('user',1,0,text.length-1),true);
+  assert.equal(hasReadPosition('user',1,2,0),false);
 });

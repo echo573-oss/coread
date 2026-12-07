@@ -45,11 +45,12 @@ export const api = {
     request(`/v1/books/comment/${commentId}`, { method: 'DELETE' }),
   syncBookPagination: (bookId: number, data: any) =>
     request(`/v1/books/${bookId}/pagination`, { method: 'POST', body: JSON.stringify(data) }),
-  updateBookProgress: (bookId: number, paragraphIdx: number, paragraphOffset = 0) =>
-    request(`/v1/books/${bookId}/progress`, {
-      method: 'PATCH',
-      body: JSON.stringify({ paragraph_idx: paragraphIdx, paragraph_offset: paragraphOffset }),
-    }),
+  bookmark: (id:number) => request(`/v1/books/${id}/bookmark`),
+  readingTurn: (id:number,bookmark:{paragraph_idx:number;paragraph_offset:number},ranges:unknown[]) =>
+    request(`/v1/books/${id}/reading-turn`,{method:'POST',body:JSON.stringify({bookmark,ranges}),keepalive:true}),
+  fetchNotes: (id:number) => request(`/v1/books/${id}/notes`),
+  pendingNotes: (id:number) => request(`/v1/books/${id}/peek`),
+  revealNote: (id:number, root:number) => request(`/v1/books/${id}/peek/${root}`,{method:'POST'}),
   createBook: (data: any) =>
     request('/v1/books', { method: 'POST', body: JSON.stringify(data) }),
   // 二进制直传：文件原始字节直接做body，不再base64进JSON（省33%传输+双端编解码）

@@ -1,22 +1,15 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { initDb, getDb } from './lib/db.mjs';
+import { initDb } from './lib/db.mjs';
 import { handleRequest } from './lib/routes.mjs';
 import { createAuth } from './lib/auth.mjs';
 import { handleMcp } from './lib/mcp-server.mjs';
 import { runAs } from './lib/identity.mjs';
 
 const directory=path.dirname(fileURLToPath(import.meta.url));
-function notifyComment({book_id,from_who,content}){
-  const command=process.env.COREAD_NOTIFY_CMD;
-  if(!command || ((process.env.COREAD_NOTIFY_FROM||'human')!=='*' && from_who!==(process.env.COREAD_NOTIFY_FROM||'human')))return;
-  const db=getDb(true);let title;try{title=db.prepare('SELECT title FROM books WHERE id=?').get(book_id)?.title||String(book_id);}finally{db.close();}
-  execFile('/bin/sh',['-c',command],{timeout:15000,env:{...process.env,COREAD_BOOK_ID:String(book_id),COREAD_BOOK_TITLE:title,COREAD_FROM:from_who,COREAD_COMMENT:content||''}},error=>{if(error)console.error('Comment notification failed');});
-}
 export async function startServer(options={}){
   const dbPath=options.dbPath||process.env.COREAD_DB||path.join(process.cwd(),'data/coread.db');
   initDb(dbPath);
@@ -70,7 +63,7 @@ export async function startServer(options={}){
     req.actor=owner;
     req.publicOrigin=auth.base.origin;
     const original=req.url;req.url='/v1'+req.url;
-    try{const handled=await runAs(owner,()=>handleRequest(req,res,{onComment:notifyComment}));if(!handled)res.sendStatus(404);}
+    try{const handled=await runAs(owner,()=>handleRequest(req,res));if(!handled)res.sendStatus(404);}
     catch(error){next(error);}finally{req.url=original;}
   });
   app.use('/sse',(_req,res)=>res.status(410).json({error:'Use /mcp with OAuth'}));
