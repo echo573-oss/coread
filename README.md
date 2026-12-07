@@ -35,6 +35,6 @@ list_comments 可使用 limit（最多 100）和 after_id 继续读取。普通�
 
 ## 数据
 
-默认数据库 data/coread.db，授权数据在独立 coread.db.auth 文件中，不进入书库导出。schemaVersion 2 备份保留私密状态、作者角色、AI 阅读日志和活动数据；可迁移旧 coread v1 备份，历史人类/未知作者批注保守恢复为私密。
+默认数据库 data/coread.db，授权数据在独立 coread.db.auth 文件中，不进入书库导出。schemaVersion 3 备份保留私密状态、作者角色、AI 阅读日志和活动数据；支持导入 v1 / v2 备份（保留旧共享书签，不分配给任何人），历史人类/未知作者批注保守恢复为私密。
 
 旧 Reading Nest 的格式尚需现场核实；新服务使用独立数据目录，部署脚本保留旧容器与挂载，不自动把不兼容数据库当作 coread 数据读取。

@@ -52,6 +52,15 @@ test('composite-key book_progress is rebuilt with a single-column key', () => {
       { book_id: 2, page: 3, finished_at: null },
     ]);
 
+    assert.deepEqual(db.prepare('SELECT book_id, reader, page FROM legacy_reader_progress ORDER BY book_id, reader').all(), [
+      { book_id: 1, reader: 'ai', page: 30 },
+      { book_id: 1, reader: 'default', page: 12 },
+      { book_id: 2, reader: 'ai', page: 7 },
+      { book_id: 2, reader: 'other', page: 3 },
+    ]);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM reader_bookmarks').get().n, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM reader_read_ranges').get().n, 0);
+
     db.prepare(UPSERT).run(1, 40, 0);
     db.prepare(UPSERT).run(3, 5, 0);
     assert.equal(db.prepare('SELECT page FROM book_progress WHERE book_id = 1').get().page, 40);

@@ -150,10 +150,10 @@ test('single-entry OAuth, private threads, recent activity, exports and recovery
     zip.addFile('image.png',Buffer.from([137,80,78,71]));
     const imported=await json('/v1/books?title=EPUB&format=epub','POST',zip.toBuffer(),{'content-type':'application/octet-stream'});assert.ok(imported.book_id);
     assert.equal((await request('/v1/book-images/'+imported.book_id+'/image.png')).status,200);
-    const backup=await json('/v1/backup/export','POST',{}, {'x-coread-backup':'1'});assert.equal(backup.schemaVersion,2);assert.equal(backup.data.book_comments.find(c=>c.id===root.id).visibility,'private');
+    const backup=await json('/v1/backup/export','POST',{}, {'x-coread-backup':'1'});assert.equal(backup.schemaVersion,3);assert.equal(backup.data.book_comments.find(c=>c.id===root.id).visibility,'private');
     const saved=await json('/v1/coread-backup/export','POST',{settings:{'coread-font-size':'16','coread-brightness':'100','coread-night-mode':'false'}});assert.equal(saved.ok,true);
     const stored=await json('/v1/coread-backup/list','POST',{});assert.ok(stored.files.some(f=>f.file===saved.file));
-    const savedPreview=await json('/v1/coread-backup/preview','POST',{file:saved.file});assert.equal(savedPreview.schemaVersion,2);
+    const savedPreview=await json('/v1/coread-backup/preview','POST',{file:saved.file});assert.equal(savedPreview.schemaVersion,3);
     assert.ok(backup.data.reading_log.length>0);assert.doesNotMatch(JSON.stringify(backup),new RegExp(grantData.access_token));
     const preview=await json('/v1/backup/preview','POST',backup,{'x-coread-backup':'1'});
     const beforeCursor=(await call(client,'get_recent_activity')).value.next_cursor;
