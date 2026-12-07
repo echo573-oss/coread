@@ -40,9 +40,9 @@ test('late sharing, cursor pages, thread ancestry and legacy backup migration',t
   raw.prepare("INSERT INTO book_comments(id,book_id,paragraph_idx,content,visibility,reply_to) VALUES(101,1,0,'CYCLE','shared',102),(102,1,0,'CYCLE','shared',101)").run();
   assert.equal(raw.prepare('SELECT COUNT(*) n FROM visible_comments WHERE id>=100').get().n,0);raw.close();
   runAs(HUMAN,()=>{
-    const backup=exportBackup();assert.equal(backup.schemaVersion,4);
+    const backup=exportBackup();assert.equal(backup.schemaVersion,5);
     const old=structuredClone(backup);old.schemaVersion=1;delete old.data.reading_log;delete old.data.reading_activity;
-    delete old.data.legacy_reader_progress;delete old.data.reader_bookmarks;delete old.data.reader_read_ranges;delete old.data.reader_shelf;
+    delete old.data.legacy_reader_progress;delete old.data.reader_bookmarks;delete old.data.reader_read_ranges;delete old.data.reader_shelf;delete old.data.book_sources;delete old.data.study_journal;delete old.data.discussion_invites;
     for(const table of ['book_comments','reading_record_notes'])for(const row of old.data[table])for(const key of ['author_id','author_role','visibility','shared_at','updated_at'])delete row[key];
     for(const row of old.data.reading_checkpoints)delete row.start_min;
     const upgraded=migrateBackup(old);assert.equal(upgraded.data.book_comments.find(c=>c.id===privateNote.id).visibility,'private');

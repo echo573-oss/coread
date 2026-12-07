@@ -1,5 +1,5 @@
 import React,{useEffect,useState} from 'react';
-import { configureSession, ownerFetch } from './api';
+import { api, configureSession, ownerFetch } from './api';
 
 async function clearReadingCache(){
   for(const key of Object.keys(localStorage))if(key.startsWith('pagebreaks-')||key.startsWith('coread-cache-'))localStorage.removeItem(key);
@@ -14,7 +14,11 @@ export default function AuthGate({children}:{children:React.ReactNode}){
     if(data.authenticated && indexedDB.databases) {
       try { for(const db of await indexedDB.databases()) if(db.name?.startsWith('study-reader-cache-')) indexedDB.deleteDatabase(db.name); } catch {}
     }
-    if(data.authenticated){localStorage.setItem('coread-cache-generation',data.cache_namespace);}
+    if(data.authenticated){
+      const {generation}=await api.readingState();
+      localStorage.setItem('coread-cache-generation',data.cache_namespace);
+      localStorage.setItem('coread-library-generation',generation);
+    }
     setSignedIn(data.authenticated);setReady(true);
   };
   useEffect(()=>{

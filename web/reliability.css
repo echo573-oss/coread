@@ -29,3 +29,14 @@
 .cr-peek-panel header { display:flex;align-items:center;justify-content:space-between;gap:12px; }
 .cr-peek-panel button { min-height:44px;color:inherit;font:inherit;background:transparent;border:1px solid currentColor;border-radius:12px;padding:0 10px;cursor:pointer; }
 .cr-peek-panel section { margin:8px 0; }
+
+.cr-mark-page { position:absolute;bottom:24px;left:164px;z-index:18;min-height:44px;padding:0 8px;border:0;
+  background:transparent;color:inherit;font:inherit;font-size:12px;cursor:pointer; }
+.cr-mark-page:disabled { opacity:.52;cursor:default; }
+.cr-read-retry { position:absolute;bottom:12px;right:14px;font-size:11px;opacity:.75; }
+
+.cr-peek-panel textarea { display:block;box-sizing:border-box;width:100%;margin:8px 0;padding:8px;border-radius:8px;color:inherit;background:transparent;font:inherit;font-size:16px; }
+
+.cr-peek-button { max-width:152px;text-align:left; }
+.cr-new-notes-capsule { max-width:calc(100% - 233px);box-sizing:border-box; }
+.cr-new-notes-capsule span { overflow:hidden;white-space:nowrap;text-overflow:ellipsis; }

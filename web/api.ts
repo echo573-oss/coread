@@ -46,8 +46,10 @@ export const api = {
   syncBookPagination: (bookId: number, data: any) =>
     request(`/v1/books/${bookId}/pagination`, { method: 'POST', body: JSON.stringify(data) }),
   bookmark: (id:number) => request(`/v1/books/${id}/bookmark`),
-  readingTurn: (id:number,bookmark:{paragraph_idx:number;paragraph_offset:number},ranges:unknown[]) =>
-    request(`/v1/books/${id}/reading-turn`,{method:'POST',body:JSON.stringify({bookmark,ranges}),keepalive:true}),
+  readingTurn: (id:number,bookmark:{paragraph_idx:number;paragraph_offset:number},ranges:unknown[],occurred_at:string,generation:string) =>
+    request(`/v1/books/${id}/reading-turn`,{method:'POST',body:JSON.stringify({bookmark,ranges,occurred_at,generation}),keepalive:true}),
+  readRanges:(id:number,ranges:unknown[],occurred_at:string,generation:string) =>
+    request(`/v1/books/${id}/read-ranges`,{method:'POST',body:JSON.stringify({ranges,occurred_at,generation}),keepalive:true}),
   fetchNotes: (id:number) => request(`/v1/books/${id}/notes`),
   pendingNotes: (id:number) => request(`/v1/books/${id}/peek`),
   revealNote: (id:number, root:number) => request(`/v1/books/${id}/peek/${root}`,{method:'POST'}),

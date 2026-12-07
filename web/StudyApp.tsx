@@ -1,5 +1,6 @@
 
 import React, { useState, useEffect, useCallback, useRef, startTransition, useLayoutEffect, useMemo } from 'react';
+import { makeReadQueue } from './readQueue.mjs';
 import { api, BASE, ownerFetch } from './api';
 import { useReadingClock, flushReading } from './useReadingClock';
 import ReadingJournal, { duration } from './ReadingJournal';
@@ -475,7 +476,37 @@ const StudyApp: React.FC = () => {
     const [showPeek,setShowPeek]=useState(false);
     const [revealed,setRevealed]=useState<{id:number;comments:Comment[]}|null>(null);
     const [peekBusy,setPeekBusy]=useState(false);
+    const [peekReply,setPeekReply]=useState<{id:number;value:string}|null>(null);
+    const peekInvitation=useRef(Number(new URLSearchParams(location.search).get('invite')));
+
     const readingWrites=useRef(Promise.resolve());
+    const readScope=useRef(localStorage.getItem('coread-library-generation') || 'initial');
+    const readQueue=useMemo(()=>makeReadQueue(localStorage,'user',readScope.current),[]);
+    const [queuedCount,setQueuedCount]=useState(()=>readQueue.items().length);
+    const [markingPage,setMarkingPage]=useState(false);
+    const [markedPage,setMarkedPage]=useState('');
+    const refreshQueued=()=>setQueuedCount(readQueue.items().length);
+    const retryRanges=()=>{
+        readingWrites.current=readingWrites.current.then(async()=>{
+            for(const [id,item] of readQueue.items()) {
+                try{await api.readRanges(item.bookId,item.ranges,item.occurred_at,readScope.current);}
+                catch(e:any) {
+                    // 书已删除或已还原为另一个库，绝不把旧坐标写进去。
+                    if(![404,409].includes(e.status))break;
+                }
+                readQueue.done(id);
+            }
+            refreshQueued();
+        }).catch(()=>{});
+        return readingWrites.current;
+    };
+    useEffect(()=>{
+        void retryRanges();
+        const retry=()=>{if(!document.hidden)void retryRanges().then(()=>{if(activeBook)void refreshNotes(activeBook.id);});};
+        const timer=setInterval(retry,20000);
+        window.addEventListener('online',retry);
+        return ()=>{clearInterval(timer);window.removeEventListener('online',retry);};
+    },[activeBook?.id]);
     const jumpEntry=useRef(Number(new URLSearchParams(location.search).get('book')));
     const rawOffset=(text:string,visible:number)=>visible===0?0:visible+text.length-stripHeading(text).length;
     useEffect(()=>{api.settings().then(d=>{setHumanName(d.human);setAiName(d.ai);localStorage.setItem('coread-human-name',d.human);localStorage.setItem('coread-ai-name',d.ai);}).catch(()=>{});},[]);
@@ -719,6 +750,8 @@ const StudyApp: React.FC = () => {
         if(rid!==noteRequest.current || openRequest.current!==opening) return;
         const allowed:Comment[]=notes.status==='fulfilled' ? notes.value.comments : [];
         startTransition(()=>{
+            if(peekInvitation.current>0 && pending.status==='fulfilled' &&
+                pending.value.hints.some((hint:{id:number})=>hint.id===peekInvitation.current))setShowPeek(true);
             setAllComments(allowed);setComments(allowed);
             setActiveComments(prev=>prev.flatMap(c=>allowed.filter(fresh=>fresh.id===c.id)));
             setReplyingTo(prev=>prev && !allowed.some(c=>c.id===prev.id) ? null : prev);
@@ -1007,7 +1040,7 @@ const StudyApp: React.FC = () => {
     const openBook = async (book: Book) => {
         const requestId = ++openRequest.current;
         window.dispatchEvent(new Event('coread-pause'));
-        setPendingNotes({count:0,hints:[]});setShowPeek(false);setRevealed(null);setPeekBusy(false);
+        setPendingNotes({count:0,hints:[]});setShowPeek(false);setRevealed(null);setPeekBusy(false);setPeekReply(null);
         setActiveBook(book); setMode('reading');
         setReadingLoading(true);
         setPage(1); setTotalPages(1); setPageBreaks([{ paraIndex: 0, offset: 0 }]); setPageFragments([]); setPaginateProgress(null);
@@ -1609,27 +1642,52 @@ const StudyApp: React.FC = () => {
         }
     }, [page, pageBreaks, allParas, allComments, activeBook?.id, spread]);
 
+    const pageReadRanges=()=>[...buildFragments(page),...(spread && page<totalPages?buildFragments(page+1):[])]
+        .map(f=>({paragraph_idx:f.idx,start_offset:rawOffset(allParas[f.sourceIdx].content,f.startOffset),
+            end_offset:rawOffset(allParas[f.sourceIdx].content,f.endOffset)}));
+    const pageReadKey=`${activeBook?.id}:${pageFragments[0]?.idx}:${pageFragments[0]?.startOffset}:${pageFragments[pageFragments.length-1]?.endOffset}`;
+
+    const markCurrentPage=async()=>{
+        if(!activeBook || readingLoading || markingPage || markedPage===pageReadKey)return;
+        const bookId=activeBook.id, opening=openRequest.current;
+        const ranges=pageReadRanges();
+        if(!ranges.length)return;
+        const occurred_at=new Date().toISOString();
+        const queued=readQueue.add({bookId,ranges,occurred_at});
+        setMarkingPage(true);setMarkedPage(pageReadKey);refreshQueued();
+        readingWrites.current=readingWrites.current.then(async()=>{
+            await api.readRanges(bookId,ranges,occurred_at,readScope.current);
+            readQueue.done(queued.id);refreshQueued();
+            if(opening===openRequest.current)void refreshNotes(bookId);
+        }).catch(()=>{if(opening===openRequest.current)toast(queued.saved?'已读范围已暂存，联网后会补交':'这次暂存在当前页面，联网后会补交');});
+        await readingWrites.current;
+        setMarkingPage(false);
+    };
+
     const goPage = (delta: number) => {
         if (!activeBook || readingLoading) return;
         let next = Math.max(1, Math.min(totalPages, page + delta * (spread ? 2 : 1)));
         if (spread && next % 2 === 0) next -= 1;
-        const id = activeBook.id;
+        const bookId = activeBook.id;
         const opening = openRequest.current;
         const lastPage = page + (spread ? 1 : 0) >= totalPages;
-        // Forward turns mark only the fragments actually left behind. No range goes across a chapter jump.
         if(next===page && !(delta>0 && lastPage && !provisionalRangeRef.current)) return;
         const destination=buildFragments(next)[0];
         if(!destination) return;
-        const ranges=delta>0 ? [...buildFragments(page),...(spread && page<totalPages?buildFragments(page+1):[])]
-            .map(f=>({paragraph_idx:f.idx,start_offset:rawOffset(allParas[f.sourceIdx].content,f.startOffset),
-                end_offset:rawOffset(allParas[f.sourceIdx].content,f.endOffset)})) : [];
+        const ranges=delta>0 ? pageReadRanges() : [];
+        const occurred_at=new Date().toISOString();
+        const queued=ranges.length?readQueue.add({bookId,ranges,occurred_at}):null;
+        if(queued)refreshQueued();
         const bookmark={paragraph_idx:destination.idx,paragraph_offset:rawOffset(allParas[destination.sourceIdx].content,destination.startOffset)};
         setActiveComments([]);setCommentingIdx(null);setSelRange(null);setFloatingBar(null);setShowPeek(false);setRevealed(null);
         setPage(next);
         readingWrites.current=readingWrites.current.then(async()=>{
-            await api.readingTurn(id,bookmark,ranges);
-            if(opening===openRequest.current) void refreshNotes(id);
-        }).catch(()=>{if(opening===openRequest.current) toast('没能保存阅读位置，请再翻一页试试');});
+            await api.readingTurn(bookId,bookmark,ranges,occurred_at,readScope.current);
+            if(queued){readQueue.done(queued.id);refreshQueued();}
+            if(opening===openRequest.current) void refreshNotes(bookId);
+        }).catch(()=>{if(opening===openRequest.current)toast(queued
+            ? (queued.saved?'这页已读范围已暂存，联网后会补交':'已读范围暂存在当前页面，联网后会补交')
+            : '这次没能保存书签');});
     };
 
     const stepLine = (delta: 1 | -1) => {
@@ -2501,7 +2559,7 @@ const StudyApp: React.FC = () => {
 
             {/* 新批注小胶囊：毛玻璃，固定右下角 */}
             {mode === 'reading' && newReplies.length > 0 && !showReplies && (
-                <div onClick={(e) => { e.stopPropagation(); setShowReplies(true); }} style={{
+                <div className={pendingNotes.count?'cr-new-notes-capsule':''} onClick={(e) => { e.stopPropagation(); setShowReplies(true); }} style={{
                     position: 'absolute', bottom: 26, right: 12, zIndex: 17,
                     background: readerNightMode ? 'rgba(38,38,38,0.65)' : 'linear-gradient(rgba(255,255,255,0.15), rgba(255,255,255,0) 40%), rgba(252,252,252,0.55)',
                     backdropFilter: 'blur(22px) saturate(1.8)', WebkitBackdropFilter: 'blur(22px) saturate(1.8)' as any,
@@ -2563,15 +2621,21 @@ const StudyApp: React.FC = () => {
 
                     {pendingNotes.count>0 && !readingLoading && (
                         <button className="cr-peek-button" type="button" onClick={()=>{setShowPeek(!showPeek);setRevealed(null);}}>
-                            前面有 {pendingNotes.count} 处笔记 · 偷看一眼
+                            还有 {pendingNotes.count} 处未读批注 · 偷看一眼
                         </button>
                     )}
+                    {pendingNotes.count>0 && !readingLoading && pageFragments.length>0 && (
+                        <button type="button" className="cr-mark-page" disabled={markingPage || markedPage===pageReadKey}
+                            onClick={markCurrentPage}>{markedPage===pageReadKey?'本页已读':'读完本页'}</button>
+                    )}
+                    {queuedCount>0 && <span className="cr-read-retry" role="status">已读范围待补交</span>}
                     {showPeek && <aside className="cr-peek-panel" role="region" aria-label="偷看共读笔记"
                         style={{background:readerNightMode?'#252420':'#fffdf6',color:readerNightMode?'#eee':'#312f2c',borderColor:readerNightMode?'#56514a':'#e5ded1'}}>
-                        <header><strong>还没读到的共读笔记</strong><button type="button" onClick={()=>{setShowPeek(false);setRevealed(null);}}>关闭</button></header>
+                        <header><strong>还没读到的共读笔记</strong><button type="button" onClick={()=>{peekInvitation.current=0;setShowPeek(false);setRevealed(null);setPeekReply(null);}}>关闭</button></header>
                         <p>揭开笔记不会改变你的书签或已读范围。</p>
                         {pendingNotes.hints.map((hint,index)=><section key={hint.id}>
                             <button type="button" disabled={peekBusy} onClick={async()=>{
+                                peekInvitation.current=0;setPeekReply(null);
                                 if(!activeBook) return;
                                 const opening=openRequest.current;
                                 setPeekBusy(true);setRevealed(null);
@@ -2580,10 +2644,29 @@ const StudyApp: React.FC = () => {
                                     if(opening===openRequest.current)setRevealed({id:hint.id,comments:data.comments});
                                 } catch{toast('这条笔记已经不可查看');}
                                 finally{setPeekBusy(false);}
-                            }}>揭开第 {index+1} 处</button>
-                            {revealed?.id===hint.id && revealed.comments.map(note=><p key={note.id}>
-                                <b>{note.display_name || displayName(note.from_who)}：</b>{note.content}
-                            </p>)}
+                            }}>{peekInvitation.current===hint.id?'揭开邀请的这处':`揭开第 ${index+1} 处`}</button>
+                            {revealed?.id===hint.id && revealed.comments.map(note=><div key={note.id}>
+                                <p><b>{note.display_name || displayName(note.from_who)}：</b>{note.content}</p>
+                                {peekReply?.id!==note.id ? <button type="button" onClick={()=>setPeekReply({id:note.id,value:''})}>留下回复</button> :
+                                    <form onSubmit={async event=>{
+                                        event.preventDefault();
+                                        if(!activeBook||peekBusy||!peekReply.value.trim())return;
+                                        const bookId=activeBook.id;
+                                        setPeekBusy(true);
+                                        try {
+                                            await api.addBookComment(bookId,{paragraph_idx:note.paragraph_idx,reply_to:note.id,
+                                                revealed:true,visibility:'shared',content:peekReply.value.trim()});
+                                            setPeekReply(null);
+                                            void refreshNotes(bookId,hint.id);
+                                        }catch{toast('没能留在书页，请重新查看这条批注');}
+                                        finally{setPeekBusy(false);}
+                                    }}>
+                                        <textarea aria-label="共读回复" rows={2} maxLength={4000} value={peekReply.value}
+                                            onChange={event=>setPeekReply({id:note.id,value:event.target.value})} />
+                                        <button type="submit" disabled={peekBusy}>留下共读回复</button>{' '}
+                                        <button type="button" onClick={()=>setPeekReply(null)}>取消</button>
+                                    </form>}
+                            </div>)}
                         </section>)}
                     </aside>}
 
