@@ -1,6 +1,7 @@
 
 import React, { useState, useEffect, useCallback, useRef, startTransition, useLayoutEffect, useMemo } from 'react';
 import { readableParagraphs } from '../lib/reading-structure.mjs';
+import { splitMarkRanges } from './markRanges.mjs';
 import { makeReadQueue } from './readQueue.mjs';
 import { api, BASE, ownerFetch } from './api';
 import { useReadingClock, flushReading } from './useReadingClock';
@@ -437,6 +438,9 @@ const StudyApp: React.FC = () => {
     const [commentingIdx, setCommentingIdx] = useState<number | null>(null);
     const [commentText, setCommentText] = useState('');
     const [selectedText, setSelectedText] = useState('');
+    const [editingMark,setEditingMark]=useState<Comment|null>(null);
+    const [inviteTarget,setInviteTarget]=useState('');
+    const [savingMark,setSavingMark]=useState(false);
     const [selRange, setSelRange] = useState<{ startPara: number; endPara: number; start: number; end: number } | null>(null);
     const [activeComments, setActiveComments] = useState<Comment[]>([]);
     const [replyingTo, setReplyingTo] = useState<Comment | null>(null);
@@ -867,27 +871,14 @@ const StudyApp: React.FC = () => {
         const { existing, replyTo, parent, paraIdx: targetParaIdx, offset: targetOffset } = resolveNoticeTarget(notice, pool);
         const targetPage = findPageForParaIdx(targetParaIdx, totalPages, targetOffset);
         if (targetPage >= 0) setPage(targetPage + 1);
-        const noticeComment: Comment = existing || {
-            id: notice.id,
-            book_id: activeBook?.id ?? 0,
-            paragraph_idx: targetParaIdx,
-            sel_end_para_idx: null,
-            sel_start_idx: targetOffset,
-            sel_end_idx: notice.parent_sel_end_idx ?? notice.sel_end_idx ?? null,
-            selected_text: notice.parent_selected_text ?? notice.selected_text ?? null,
-            from_who: notice.from_who || 'ai',
-            content: notice.content,
-            created_at: notice.created_at || new Date().toISOString(),
-            reply_to: replyTo,
-        };
-        const thread = parent
-            ? [parent, ...pool.filter(c => c.reply_to === parent.id || c.id === noticeComment.id)]
-            : [noticeComment];
-        setActiveComments(thread.some(c => c.id === noticeComment.id) ? thread : [...thread, noticeComment]);
-        if (!existing) {
-            setComments(prev => prev.some(c => c.id === noticeComment.id) ? prev : [...prev, noticeComment]);
-            setAllComments(prev => prev.some(c => c.id === noticeComment.id) ? prev : [...prev, noticeComment]);
+        if(!existing){
+            setNewReplies(prev=>prev.filter(n=>n.id!==notice.id));
+            setShowReplies(false);
+            toast('这条批注现在不可查看');
+            return;
         }
+        const thread=parent?[parent,...pool.filter(c=>c.reply_to===parent.id||c.id===existing.id)]:[existing];
+        setActiveComments(thread.some(c=>c.id===existing.id)?thread:[...thread,existing]);
     };
 
     // Selection change listener for floating annotation bar
@@ -917,15 +908,10 @@ const StudyApp: React.FC = () => {
                 const endBase = parseInt((endEl as any).dataset.fragStart || '0');
                 const startOff = startBase + pre1.toString().length;
 
-                let endOff: number;
-                if (startPara === endPara) {
-                    endOff = startOff + text.length;
-                } else {
-                    const pre2 = document.createRange();
-                    pre2.selectNodeContents(endEl);
-                    pre2.setEnd(range.endContainer, range.endOffset);
-                    endOff = endBase + pre2.toString().length;
-                }
+                const pre2 = document.createRange();
+                pre2.selectNodeContents(endEl);
+                pre2.setEnd(range.endContainer, range.endOffset);
+                const endOff = endBase + pre2.toString().length;
                 setFloatingBar({ startPara, endPara, text, start: startOff, end: endOff });
             } catch { setFloatingBar(null); }
         };
@@ -1044,7 +1030,7 @@ const StudyApp: React.FC = () => {
     const openBook = async (book: Book) => {
         const requestId = ++openRequest.current;
         window.dispatchEvent(new Event('coread-pause'));
-        setPendingNotes({count:0,hints:[]});setShowPeek(false);setRevealed(null);setPeekBusy(false);setPeekReply(null);
+        setEditingMark(null);setInviteTarget('');setPendingNotes({count:0,hints:[]});setShowPeek(false);setRevealed(null);setPeekBusy(false);setPeekReply(null);
         setActiveBook(book); setMode('reading');
         setFinishedBook(book.finished_at?book.id:null);
         setReadingLoading(true);
@@ -1801,38 +1787,71 @@ const StudyApp: React.FC = () => {
         }
     };
 
-    const startAnnotation = () => {
-        replyPageRef.current = page;
-        if (!floatingBar) return;
-        setSelRange({ startPara: floatingBar.startPara, endPara: floatingBar.endPara, start: floatingBar.start, end: floatingBar.end });
-        setSelectedText(floatingBar.text);
-        setCommentingIdx(floatingBar.startPara);
+    const clearSelection=()=>{
         setFloatingBar(null);
         window.getSelection()?.removeAllRanges();
     };
+    const sourceSelection=(r:{startPara:number;endPara:number;start:number;end:number})=>{
+        const offset=(idx:number,display:number)=>{
+            const content=allParas.find(p=>p.idx===idx)?.content||'';
+            return display+content.length-stripHeading(content).length;
+        };
+        return {sel_start_idx:offset(r.startPara,r.start),sel_end_idx:offset(r.endPara,r.end),
+            sel_end_para_idx:r.endPara===r.startPara?undefined:r.endPara};
+    };
+    const savePlainHighlight=async()=>{
+        if(!activeBook||!floatingBar||commentSubmittingRef.current)return;
+        const {id}=activeBook,selection=floatingBar,opening=openRequest.current;
+        commentSubmittingRef.current=true;setSavingMark(true);
+        try{
+            const result=await api.addBookComment(id,{paragraph_idx:selection.startPara,mark_only:true,visibility:'shared',
+                ...sourceSelection(selection)});
+            if(!result?.ok)throw Error();
+            if(opening===openRequest.current){clearSelection();await refreshNotes(id);toast('已划线');}
+        }catch{if(opening===openRequest.current)toast('没能保存划线，请再试一次');}
+        finally{commentSubmittingRef.current=false;setSavingMark(false);}
+    };
+    const startAnnotation = () => {
+        replyPageRef.current = page;
+        if (!floatingBar) return;
+        setEditingMark(null);setCommentText('');
+        setSelRange({ startPara: floatingBar.startPara, endPara: floatingBar.endPara, start: floatingBar.start, end: floatingBar.end });
+        setSelectedText(floatingBar.text);
+        setCommentingIdx(floatingBar.startPara);
+        clearSelection();
+    };
 
-    const handleAddComment = async () => {
+    const inviteAfterReply=async(bookId:number,commentId:number,target:string)=>{
+        try{await api.inviteDiscussion(bookId,commentId,target);toast('已留下讨论邀请');}
+        catch{toast('回复已留下，但这次没能发出邀请');}
+    };
+    const handleAddComment = async (invite=false) => {
         if (!activeBook || commentingIdx === null || !commentText.trim() || commentSubmittingRef.current) return;
+        if(invite&&(!replyingTo||replyingTo.visibility!=='shared'||!['aion','connor'].includes(inviteTarget)))return;
         commentSubmittingRef.current = true;
+        const {id}=activeBook,opening=openRequest.current;
         try {
-            const result = await api.addBookComment(activeBook.id, {
-                paragraph_idx: commentingIdx, content: commentText.trim(), visibility: shareDraft ? 'shared' : 'private',
-                selected_text: selectedText || undefined,
-                sel_start_idx: selRange ? rawOffset(allParas.find(p=>p.idx===selRange.startPara)?.content||'',selRange.start) : undefined,
-                sel_end_idx: selRange ? rawOffset(allParas.find(p=>p.idx===selRange.endPara)?.content||'',selRange.end) : undefined,
-                sel_end_para_idx: selRange && selRange.endPara !== selRange.startPara ? selRange.endPara : undefined,
-                reply_to: replyingTo?.id || undefined,
-                revealed: replyingTo && revealed?.comments.some(c=>c.id===replyingTo.id) ? true : undefined,
-            } as any);
+            const result=editingMark
+                ? await api.writeHighlightNote(editingMark.id,commentText.trim())
+                : await api.addBookComment(id, {
+                    paragraph_idx: commentingIdx, content: commentText.trim(), visibility: shareDraft ? 'shared' : 'private',
+                    selected_text: selectedText || undefined,
+                    ...(selRange?sourceSelection(selRange):{}),
+                    reply_to: replyingTo?.id || undefined,
+                    revealed: replyingTo && revealed?.comments.some(c=>c.id===replyingTo.id) ? true : undefined,
+                });
+            if(!result?.ok)throw Error();
+            if(invite)await inviteAfterReply(id,result.id,inviteTarget);
+            if(opening!==openRequest.current)return;
             const pageToRestore = replyPageRef.current ?? page;
             replyPageRef.current = null;
             suppressPageJumpRef.current = true;
-            setCommentText(''); setShareDraft(true); setSelectedText(''); setSelRange(null); setReplyingTo(null);
+            setEditingMark(null);setInviteTarget('');setCommentText(''); setShareDraft(true); setSelectedText(''); setSelRange(null); setReplyingTo(null);
             setActiveComments([]); setCommentingIdx(null);
-            await refreshNotes(activeBook.id,revealed?.id);
+            await refreshNotes(id,revealed?.id);
             setPage(pageToRestore);
             setTimeout(() => { suppressPageJumpRef.current = false; }, 500);
-        } catch (e: any) { toast(`批注失败: ${e.message}`); }
+        } catch {if(opening===openRequest.current)toast('没能保存批注，请再试一次');}
         finally { commentSubmittingRef.current = false; }
     };
 
@@ -1982,100 +2001,82 @@ const StudyApp: React.FC = () => {
         return !!(heading && heading[1].length <= 2);
     };
 
-    // 高亮区间切成不重叠片段（先到先得），普通渲染和辅助阅读渲染共用
-    const highlightPieces = (text: string, highlights: Comment[]) => {
-        const positioned = highlights
-            .filter(h => h.sel_start_idx != null && h.sel_end_idx != null && h.sel_start_idx! < text.length)
-            .sort((a, b) => a.sel_start_idx! - b.sel_start_idx!);
-        const pieces: { from: number; to: number; h: Comment }[] = [];
-        let lastEnd = 0;
-        for (const h of positioned) {
-            const start = Math.max(h.sel_start_idx!, lastEnd);
-            const end = Math.min(h.sel_end_idx!, text.length);
-            if (start >= end) continue;
-            pieces.push({ from: start, to: end, h });
-            lastEnd = end;
-        }
-        return { positioned, pieces };
-    };
-
     const noteInk=(note:Comment)=>note.author_id==='connor' ? '#ad788b'
         : note.author_role==='ai' ? c.shenColor : '#75856a';
-    const highlightSpan = (key: string, h: Comment, paraIdx: number, positioned: Comment[], textLen: number, hStart: number, hEnd: number, showDot: boolean, children: React.ReactNode) => {
-        const dotColor=noteInk(h);
-        const hlBg=h.author_id==='connor'?'rgba(173,120,139,.28)':h.author_role==='ai'?c.shenHL:'rgba(117,133,106,.27)';
+    const plainMark=(note:Comment)=>!note.reply_to&&!note.content.trim()&&!!note.selected_text;
+    const highlightSpan = (key:string, marks:Comment[], showDot:boolean, children:React.ReactNode) => {
+        const inks=[...new Map(marks.map(note=>[note.author_id || note.from_who,noteInk(note)])).values()];
+        const bands=inks.map(color=>`linear-gradient(${color}, ${color})`);
+        const keepOldHighlight=inks.length===1&&marks.some(note=>!plainMark(note));
+        const first=marks[0];
         return (
-            <span key={key}
-                onClick={(e) => {
-                    if (window.getSelection()?.toString().trim()) return;
+            <span key={key} data-mark-ids={marks.map(m=>m.id).join(',')}
+                onClick={(e)=>{
+                    if(window.getSelection()?.toString().trim())return;
                     e.stopPropagation();
-                    const overlapping = positioned.filter(x => {
-                        const xs = Math.max(x.sel_start_idx!, 0), xe = Math.min(x.sel_end_idx!, textLen);
-                        return xs < hEnd && xe > hStart;
-                    });
-                    const allReplies: Comment[] = [];
-                    const findReplies = (ids: number[]) => { const found = comments.filter(r => r.reply_to && ids.includes(r.reply_to)); if (found.length) { allReplies.push(...found); findReplies(found.map(f => f.id)); } };
-                    findReplies(overlapping.map(o => o.id));
-                    const withReplies = [...new Map([...overlapping, ...allReplies].map(x => [x.id, x])).values()];
-                    setActiveComments(prev => prev.length > 0 && prev[0]?.id === overlapping[0]?.id ? [] : withReplies);
+                    const ids=new Set(marks.map(mark=>mark.id));
+                    const attached:Comment[]=[...marks];
+                    for(let i=0;i<attached.length;i++){
+                        for(const reply of comments){
+                            if(reply.reply_to===attached[i].id&&!ids.has(reply.id)){ids.add(reply.id);attached.push(reply);}
+                        }
+                    }
+                    setActiveComments(prev=>prev.length===attached.length&&prev.every(n=>ids.has(n.id))?[]:attached);
                 }}
                 style={{
-                    backgroundImage: `linear-gradient(${hlBg}, ${hlBg})`,
-                    backgroundRepeat: 'no-repeat',
-                    backgroundSize: '100% 62%',
-                    backgroundPosition: '0 72%',
-                    borderRadius: 3,
-                    position: 'relative',
-                    cursor: 'pointer',
-                    textDecorationLine: 'none',
-                    padding: 0,
-                    lineHeight: 'inherit',
-                    boxDecorationBreak: 'clone',
-                    WebkitBoxDecorationBreak: 'clone',
+                    backgroundImage:keepOldHighlight ? `linear-gradient(${first.author_id==='connor'?'rgba(173,120,139,.25)':first.author_role==='ai'?c.shenHL:'rgba(117,133,106,.25)'}, ${first.author_id==='connor'?'rgba(173,120,139,.25)':first.author_role==='ai'?c.shenHL:'rgba(117,133,106,.25)'})` : bands.join(','),
+                    backgroundSize:keepOldHighlight?'100% 62%':inks.map(()=>'100% 1.5px').join(','),
+                    backgroundPosition:keepOldHighlight?'0 72%':inks.map((_,i)=>`0 calc(100% - ${i*2+1}px)`).join(','),
+                    backgroundRepeat:'no-repeat',boxDecorationBreak:'clone',WebkitBoxDecorationBreak:'clone',
+                    position:'relative',cursor:'pointer',borderRadius:keepOldHighlight?3:0,
                 } as React.CSSProperties}>
-                {showDot && <span style={{ position: 'absolute', top: -2, left: -2, width: 7, height: 7, borderRadius: '50%', background: dotColor, boxShadow: `0 0 3px ${dotColor}60`, pointerEvents: 'none' }} />}
+                {showDot&&keepOldHighlight&&<span aria-hidden="true" style={{position:'absolute',top:-2,left:-2,width:7,height:7,
+                    borderRadius:'50%',background:inks[0],pointerEvents:'none'}} />}
                 {children}
             </span>
         );
     };
 
-    const renderHighlighted = (text: string, paraIdx: number, highlights: Comment[]) => {
-        const { positioned, pieces } = highlightPieces(text, highlights);
-        if (pieces.length === 0) return text;
-        const parts: React.ReactNode[] = [];
-        let lastEnd = 0;
-        for (const { from, to, h } of pieces) {
-            if (from > lastEnd) parts.push(<React.Fragment key={`t${paraIdx}-${lastEnd}`}>{text.slice(lastEnd, from)}</React.Fragment>);
-            parts.push(highlightSpan(`h${h.id}-${paraIdx}`, h, paraIdx, positioned, text.length, from, to, h.paragraph_idx === paraIdx, text.slice(from, to)));
-            lastEnd = to;
+    const renderHighlighted = (text:string,paraIdx:number,highlights:Comment[]) => {
+        const pieces=splitMarkRanges(text.length,highlights);
+        if(!pieces.length)return text;
+        const parts:React.ReactNode[]=[];
+        let lastEnd=0;
+        const seen=new Set<number>();
+        for(const {from,to,marks} of pieces){
+            if(from>lastEnd)parts.push(<React.Fragment key={`t${paraIdx}-${lastEnd}`}>{text.slice(lastEnd,from)}</React.Fragment>);
+            const dot=marks.some((m:Comment)=>m.paragraph_idx===paraIdx&&!seen.has(m.id));
+            marks.forEach((m:Comment)=>seen.add(m.id));
+            parts.push(highlightSpan(`h${paraIdx}-${from}`,marks,dot,text.slice(from,to)));
+            lastEnd=to;
         }
-        if (lastEnd < text.length) parts.push(<React.Fragment key={`t${paraIdx}-${lastEnd}`}>{text.slice(lastEnd)}</React.Fragment>);
+        if(lastEnd<text.length)parts.push(<React.Fragment key={`t${paraIdx}-${lastEnd}`}>{text.slice(lastEnd)}</React.Fragment>);
         return <>{parts}</>;
     };
 
-    // 辅助阅读渲染：外层是词 span（结构与 appendAssistNodes 一致），高亮切进词里面，空隙只用 margin，不往文本里加字符
-    const renderAssistText = (fullText: string, fragStart: number, fragEnd: number, fs: number, paraIdx: number, highlights: Comment[]) => {
-        const text = fullText.slice(fragStart, fragEnd);
-        const { positioned, pieces } = highlightPieces(text, highlights);
-        const dotShown = new Set<number>();
-        const out: React.ReactNode[] = [];
-        for (const t of placeTokens(tokensFor(fullText), fragStart, fragEnd)) {
-            const ts = t.start - fragStart, te = ts + t.text.length;
-            const inner: React.ReactNode[] = [];
-            let cur = ts;
-            for (const p of pieces) {
-                if (p.to <= cur || p.from >= te) continue;
-                const a = Math.max(p.from, cur), b = Math.min(p.to, te);
-                if (a > cur) inner.push(text.slice(cur, a));
-                const first = !dotShown.has(p.h.id);
-                dotShown.add(p.h.id);
-                inner.push(highlightSpan(`h${p.h.id}-${paraIdx}-${a}`, p.h, paraIdx, positioned, text.length, p.from, p.to, first && p.h.paragraph_idx === paraIdx, text.slice(a, b)));
-                cur = b;
+    // 辅助阅读的词间留白只用 margin，不改原文字数和高亮分段。
+    const renderAssistText = (fullText:string,fragStart:number,fragEnd:number,fs:number,paraIdx:number,highlights:Comment[]) => {
+        const text=fullText.slice(fragStart,fragEnd);
+        const pieces=splitMarkRanges(text.length,highlights);
+        const dotShown=new Set<number>();
+        const out:React.ReactNode[]=[];
+        for(const t of placeTokens(tokensFor(fullText),fragStart,fragEnd)){
+            const ts=t.start-fragStart,te=ts+t.text.length;
+            const inner:React.ReactNode[]=[];
+            let cur=ts;
+            for(const p of pieces){
+                if(p.to<=cur||p.from>=te)continue;
+                const a=Math.max(p.from,cur),b=Math.min(p.to,te);
+                if(a>cur)inner.push(text.slice(cur,a));
+                const dot=p.marks.some((m:Comment)=>m.paragraph_idx===paraIdx&&!dotShown.has(m.id));
+                p.marks.forEach((m:Comment)=>dotShown.add(m.id));
+                inner.push(highlightSpan(`h${paraIdx}-${a}`,p.marks,dot,text.slice(a,b)));
+                cur=b;
             }
-            if (cur < te) inner.push(text.slice(cur, te));
-            const st = tokenStyle(t.kind, t.text, assistOpts, fs * 0.3, t.gapAfter, readerNightMode);
-            const children = inner.length === 1 && typeof inner[0] === 'string' ? inner[0] : inner;
-            out.push(st ? <span key={ts} style={st as React.CSSProperties}>{children}</span> : <React.Fragment key={ts}>{children}</React.Fragment>);
+            if(cur<te)inner.push(text.slice(cur,te));
+            const st=tokenStyle(t.kind,t.text,assistOpts,fs*0.3,t.gapAfter,readerNightMode);
+            const children=inner.length===1&&typeof inner[0]==='string'?inner[0]:inner;
+            out.push(st?<span key={ts} style={st as React.CSSProperties}>{children}</span>:<React.Fragment key={ts}>{children}</React.Fragment>);
         }
         return out;
     };
@@ -2126,9 +2127,10 @@ const StudyApp: React.FC = () => {
                                     const heading = isHeading(original.content) && !frag.isPartialStart;
                                     const chapterTitle = isChapterStart(original.content) && !frag.isPartialStart;
                                     const rawInline = commentsForPara(frag.idx).filter(x => x.sel_start_idx != null && x.sel_end_idx != null);
+                                    const hiddenPrefix=original.content.length-stripHeading(original.content).length;
                                     const inlineComments = rawInline.map(h => {
                                         const endPara = h.sel_end_para_idx ?? h.paragraph_idx;
-                                        let s = h.sel_start_idx!, e = h.sel_end_idx!;
+                                        let s = h.sel_start_idx!-hiddenPrefix, e = h.sel_end_idx!-hiddenPrefix;
                                         if (h.paragraph_idx === frag.idx && endPara === frag.idx) { /* single para */ }
                                         else if (h.paragraph_idx === frag.idx) { e = frag.endOffset; }
                                         else if (endPara === frag.idx) { s = frag.startOffset; }
@@ -2162,7 +2164,7 @@ const StudyApp: React.FC = () => {
                                             } as any}>
                                                 {frag.content && assistFor(paraText)
                                                     ? renderAssistText(paraText, frag.startOffset, frag.endOffset, paraFs, frag.idx, inlineComments)
-                                                    : renderHighlighted(decodeEntities(frag.content), frag.idx, inlineComments)}
+                                                    : renderHighlighted(frag.content, frag.idx, inlineComments)}
                                             </div>
 
                                             {blockComments.length > 0 && (
@@ -2441,13 +2443,10 @@ const StudyApp: React.FC = () => {
 
             {/* Floating annotation bar — appears when text is selected */}
             {floatingBar && mode === 'reading' && commentingIdx === null && (
-                <div className="cr-pop-sm-c" style={{
-                    position: 'absolute', bottom: 20, left: '50%', transform: 'translateX(-50%)',
-                    background: readerNightMode ? '#ebe8e1' : INK, borderRadius: 20, padding: '10px 24px',
-                    boxShadow: readerNightMode ? '0 4px 20px rgba(0,0,0,0.3)' : '0 4px 20px rgba(0,0,0,0.15)', zIndex: 25, cursor: 'pointer',
-                }}
-                    onPointerDown={(e) => { e.preventDefault(); startAnnotation(); }}>
-                    <span style={{ color: readerNightMode ? '#222' : '#fff', fontSize: 13, fontWeight: 600 }}>添加批注</span>
+                <div className="cr-pop-sm-c cr-selection-actions" style={{background:readerNightMode?'#ebe8e1':INK,color:readerNightMode?'#222':'#fff'}}
+                    onClick={event=>event.stopPropagation()} onPointerDown={event=>event.preventDefault()}>
+                    <button type="button" disabled={savingMark} onClick={()=>void savePlainHighlight()}>划线</button>
+                    <button type="button" disabled={savingMark} onClick={startAnnotation}>批注</button>
                 </div>
             )}
 
@@ -2465,13 +2464,13 @@ const StudyApp: React.FC = () => {
                             {selectedText.length > 160 ? selectedText.slice(0, 160) + '...' : selectedText}
                         </div>
                     )}
-                    {!replyingTo && <label style={{display:'flex',gap:8,alignItems:'center',fontSize:12,marginBottom:8,color:readerNightMode?'#bbb':'#666'}}><input type="checkbox" checked={shareDraft} onChange={e=>setShareDraft(e.target.checked)}/>共读可见（不勾选则仅自己可见）</label>}
+                    {!replyingTo && !editingMark && <label style={{display:'flex',gap:8,alignItems:'center',fontSize:12,marginBottom:8,color:readerNightMode?'#bbb':'#666'}}><input type="checkbox" checked={shareDraft} onChange={e=>setShareDraft(e.target.checked)}/>共读可见（不勾选则仅自己可见）</label>}
                     <textarea value={commentText} onChange={e => setCommentText(e.target.value)} placeholder="写下你的想法..."
                         style={{ width: '100%', minHeight: 72, border: 'none', background: 'transparent', fontSize: 14, color: readerNightMode ? '#ddd' : '#444', resize: 'none', outline: 'none', lineHeight: 1.6 }} autoFocus />
                     <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 10 }}>
-                        <button onClick={() => { setCommentingIdx(null); setCommentText(''); setSelectedText(''); setSelRange(null); }}
+                        <button onClick={() => { setCommentingIdx(null); setEditingMark(null); setCommentText(''); setSelectedText(''); setSelRange(null); }}
                             style={{ background: 'none', border: `1px solid ${readerNightMode ? 'rgba(255,255,255,.1)' : 'rgba(60,55,45,.1)'}`, borderRadius: 12, padding: '7px 16px', fontSize: 12, color: readerNightMode ? '#888' : '#999', cursor: 'pointer' }}>取消</button>
-                        <button onClick={handleAddComment}
+                        <button onClick={()=>void handleAddComment()}
                             style={{ background: readerNightMode ? '#ebe8e1' : INK, border: 'none', borderRadius: 12, padding: '7px 18px', fontSize: 12, color: readerNightMode ? '#222' : 'white', cursor: 'pointer', fontWeight: 600, opacity: commentText.trim() ? 1 : 0.5 }}>保存</button>
                     </div>
                 </div>
@@ -2496,25 +2495,33 @@ const StudyApp: React.FC = () => {
                         const subColor = readerNightMode ? '#888' : '#999';
                         const dividerColor = readerNightMode ? 'rgba(255,255,255,.08)' : 'rgba(60,55,45,.08)';
                         const renderComment = (ac: Comment, indent: boolean) => {
-                            const isShen = ac.from_who.toLowerCase() === 'ai' || ac.from_who.toLowerCase() === aiName.toLowerCase();
+                            const isMark=plainMark(ac), own=ac.author_id==='user';
                             return (
                                 <div key={ac.id} style={{ marginLeft: indent ? 28 : 0, marginBottom: 12, paddingBottom: 12, borderBottom: indent ? 'none' : `1px solid ${dividerColor}` }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-                                        <span style={{ fontSize: 12, fontWeight: 600, color: inkColor }}>{ac.display_name || displayName(ac.from_who)}</span>
-                                        <span style={{ fontSize: 10, color: subColor }}>{ac.created_at?.slice(0, 16).replace('T', ' ')}</span>
+                                    <div style={{ display:'flex',alignItems:'center',gap:8,marginBottom:8 }}>
+                                        <i className="cr-note-ink" aria-hidden="true" style={{background:noteInk(ac)}} />
+                                        <b style={{fontSize:12,color:inkColor}}>{ac.display_name || displayName(ac.from_who)}</b>
+                                        {isMark&&<span style={{fontSize:11,color:subColor}}>划线</span>}
+                                        <span style={{fontSize:10,color:subColor}}>{ac.created_at?.slice(0,16).replace('T',' ')}</span>
                                     </div>
-                                    {ac.selected_text && (
-                                        <div style={{ fontSize: 12, color: subColor, fontStyle: 'italic', padding: '8px 12px', marginBottom: 10, background: readerNightMode ? 'rgba(255,255,255,.06)' : 'rgba(60,55,45,.05)', borderRadius: 12, lineHeight: 1.5 }}>
-                                            {ac.selected_text}
-                                        </div>
-                                    )}
-                                    <div style={{ fontSize: 14, color: readerNightMode ? '#ddd' : 'hsl(40,8%,22%)', lineHeight: 1.7, marginBottom: 8 }}>{ac.content}</div>
-                                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                                        {ac.author_id==='user' && <button onClick={()=>handleVisibility(ac)} style={{background:'none',border:'1px solid #aaa',borderRadius:10,padding:'4px 10px',fontSize:11,color:inkColor,cursor:'pointer'}}>{ac.visibility==='shared'?'已分享 · 撤回分享':'私密 · 改为共读'}</button>}
-                                        <button onClick={() => { replyPageRef.current = page; setReplyingTo(ac); setCommentingIdx(ac.paragraph_idx); setCommentText(''); }} style={{ background: 'none', border: `1px solid ${dividerColor}`, borderRadius: 10, padding: '4px 14px', fontSize: 11, color: inkColor, cursor: 'pointer' }}>回复</button>
-                                        {ac.author_id==='user' && (
-                                            <button onClick={() => handleDeleteComment(ac)} style={{ background: 'none', border: `1px solid ${readerNightMode ? 'rgba(255,100,100,.2)' : 'rgba(200,100,100,.2)'}`, borderRadius: 10, padding: '4px 14px', fontSize: 11, color: readerNightMode ? '#c88' : '#d88', cursor: 'pointer' }}>删除</button>
-                                        )}
+                                    {ac.selected_text && <blockquote className="cr-note-quote" style={{color:subColor,borderColor:dividerColor}}>{ac.selected_text}</blockquote>}
+                                    {!isMark&&<div className="cr-note-body" style={{color:inkColor}}>{ac.content}</div>}
+                                    <div className="cr-note-actions" style={{color:inkColor}}>
+                                        {!isMark&&<button type="button" onClick={()=>{
+                                            replyPageRef.current=page;setEditingMark(null);setInviteTarget('');
+                                            setReplyingTo(ac);setCommentingIdx(ac.paragraph_idx);setCommentText('');setSelectedText('');setSelRange(null);
+                                        }}>回复</button>}
+                                        {own&&isMark&&<button type="button" onClick={()=>{
+                                            replyPageRef.current=page;setActiveComments([]);setReplyingTo(null);setInviteTarget('');
+                                            setEditingMark(ac);setCommentingIdx(ac.paragraph_idx);setCommentText('');
+                                            setSelRange(null);setSelectedText(ac.selected_text||'');
+                                        }}>补写批注</button>}
+                                        {own&&<details className="cr-note-more"><summary aria-label="更多操作">⋯</summary>
+                                            <button type="button" onClick={()=>void handleVisibility(ac)}>
+                                                {ac.visibility==='shared'?'改为仅自己可见':'改为共读'}
+                                            </button>
+                                            <button type="button" onClick={()=>void handleDeleteComment(ac)}>{isMark?'取消划线':'删除批注'}</button>
+                                        </details>}
                                     </div>
                                 </div>
                             );
@@ -2530,11 +2537,21 @@ const StudyApp: React.FC = () => {
                     {replyingTo && (
                         <div style={{ marginTop: 8, padding: '10px 12px', background: readerNightMode ? 'rgba(255,255,255,.06)' : 'rgba(60,55,45,.04)', borderRadius: 14, border: `1px solid ${readerNightMode ? 'rgba(255,255,255,.08)' : 'rgba(60,55,45,.08)'}` }}>
                             <div style={{ fontSize: 11, color: readerNightMode ? '#888' : '#999', marginBottom: 6 }}>回复 {displayName(replyingTo.from_who)}：{replyingTo.content.slice(0, 30)}{replyingTo.content.length > 30 ? '…' : ''}</div>
-                            <div style={{ display: 'flex', gap: 8 }}>
-                                <input value={commentText} onChange={e => setCommentText(e.target.value)} placeholder="写回复…" style={{ flex: 1, border: `1px solid ${readerNightMode ? 'rgba(255,255,255,.1)' : 'rgba(60,55,45,.1)'}`, borderRadius: 10, padding: '6px 12px', fontSize: 13, outline: 'none', background: readerNightMode ? 'rgba(255,255,255,.08)' : 'rgba(255,255,255,.6)', color: readerNightMode ? '#ddd' : '#333' }} onKeyDown={e => e.key === 'Enter' && handleAddComment()} />
-                                <button onClick={handleAddComment} style={{ background: readerNightMode ? '#ebe8e1' : INK, color: readerNightMode ? '#222' : '#fff', border: 'none', borderRadius: 10, padding: '6px 14px', fontSize: 12, cursor: 'pointer' }}>发送</button>
-                                <button onClick={() => setReplyingTo(null)} style={{ background: 'none', border: `1px solid ${readerNightMode ? 'rgba(255,255,255,.1)' : 'rgba(60,55,45,.1)'}`, borderRadius: 10, padding: '6px 10px', fontSize: 12, color: readerNightMode ? '#888' : '#999', cursor: 'pointer' }}>×</button>
-                            </div>
+                            <form onSubmit={e=>{e.preventDefault();void handleAddComment();}}>
+                                <input className="cr-note-reply-input" aria-label="回复正文" value={commentText}
+                                    onChange={e=>setCommentText(e.target.value)} placeholder="写回复…"
+                                    onKeyDown={e=>{if(e.key==='Enter'&&e.nativeEvent.isComposing)e.preventDefault();}} />
+                                <div className="cr-note-actions" style={{color:readerNightMode?'#ddd':INK}}>
+                                    {replyingTo.visibility==='shared'&&<>
+                                        <select aria-label="邀请对象" value={inviteTarget} onChange={e=>setInviteTarget(e.target.value)}>
+                                            <option value="">选择邀请对象</option><option value="aion">{aiName}</option><option value="connor">Lumi</option>
+                                        </select>
+                                        <button type="button" disabled={!inviteTarget||!commentText.trim()} onClick={()=>void handleAddComment(true)}>邀请讨论</button>
+                                    </>}
+                                    <button type="submit" disabled={!commentText.trim()}>留下回复</button>
+                                    <button type="button" onClick={()=>{setReplyingTo(null);setCommentingIdx(null);}}>取消</button>
+                                </div>
+                            </form>
                         </div>
                     )}
                 </div>
@@ -2654,23 +2671,32 @@ const StudyApp: React.FC = () => {
                             }}>{peekInvitation.current===hint.id?'揭开邀请的这处':`揭开第 ${index+1} 处`}</button>
                             {revealed?.id===hint.id && revealed.comments.map(note=><div key={note.id}>
                                 <p><b>{note.display_name || displayName(note.from_who)}：</b>{note.content}</p>
-                                {peekReply?.id!==note.id ? <button type="button" onClick={()=>setPeekReply({id:note.id,value:''})}>留下回复</button> :
+                                {peekReply?.id!==note.id ? <button type="button" onClick={()=>{setInviteTarget('');setPeekReply({id:note.id,value:''});}}>留下回复</button> :
                                     <form onSubmit={async event=>{
                                         event.preventDefault();
                                         if(!activeBook||peekBusy||!peekReply.value.trim())return;
+                                        const invite=(event.nativeEvent as SubmitEvent).submitter?.hasAttribute('data-invite-discussion');
+                                        if(invite&&!['aion','connor'].includes(inviteTarget))return;
                                         const bookId=activeBook.id;
                                         setPeekBusy(true);
                                         try {
-                                            await api.addBookComment(bookId,{paragraph_idx:note.paragraph_idx,reply_to:note.id,
+                                            const reply=await api.addBookComment(bookId,{paragraph_idx:note.paragraph_idx,reply_to:note.id,
                                                 revealed:true,visibility:'shared',content:peekReply.value.trim()});
-                                            setPeekReply(null);
+                                            if(invite)await inviteAfterReply(bookId,reply.id,inviteTarget);
+                                            setPeekReply(null);setInviteTarget('');
                                             void refreshNotes(bookId,hint.id);
                                         }catch{toast('没能留在书页，请重新查看这条批注');}
                                         finally{setPeekBusy(false);}
                                     }}>
                                         <textarea aria-label="共读回复" rows={2} maxLength={4000} value={peekReply.value}
                                             onChange={event=>setPeekReply({id:note.id,value:event.target.value})} />
-                                        <button type="submit" disabled={peekBusy}>留下共读回复</button>{' '}
+                                        <div className="cr-note-actions">
+                                            <select aria-label="邀请对象" value={inviteTarget} onChange={e=>setInviteTarget(e.target.value)}>
+                                                <option value="">选择邀请对象</option><option value="aion">{aiName}</option><option value="connor">Lumi</option>
+                                            </select>
+                                            <button type="submit" data-invite-discussion disabled={peekBusy||!inviteTarget}>邀请讨论</button>
+                                            <button type="submit" disabled={peekBusy}>留下回复</button>
+                                        </div>
                                         <button type="button" onClick={()=>setPeekReply(null)}>取消</button>
                                     </form>}
                             </div>)}

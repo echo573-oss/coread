@@ -41,6 +41,9 @@ export const api = {
     request(`/v1/books/${bookId}/slice?start=${start}&count=${count}`),
   addBookComment: (bookId: number, data: any) =>
     request(`/v1/books/${bookId}/comment`, { method: 'POST', body: JSON.stringify(data) }),
+  writeHighlightNote:(id:number,content:string)=>request(`/v1/books/comment/${id}/content`,{method:'PATCH',body:JSON.stringify({content})}),
+  inviteDiscussion:(book_id:number,comment_id:number,target:string)=>request('/v1/discussion-invites',
+    {method:'POST',body:JSON.stringify({book_id,comment_id,target})}),
   deleteBookComment: (commentId: number) =>
     request(`/v1/books/comment/${commentId}`, { method: 'DELETE' }),
   syncBookPagination: (bookId: number, data: any) =>

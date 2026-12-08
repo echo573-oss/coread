@@ -40,3 +40,19 @@
 .cr-peek-button { max-width:152px;text-align:left; }
 .cr-new-notes-capsule { max-width:calc(100% - 233px);box-sizing:border-box; }
 .cr-new-notes-capsule span { overflow:hidden;white-space:nowrap;text-overflow:ellipsis; }
+.cr-selection-actions {position:absolute;bottom:20px;left:50%;display:flex;align-items:center;z-index:25;
+  border-radius:20px;box-shadow:0 4px 18px #0003;white-space:nowrap;padding:0 6px;}
+.cr-selection-actions button {min-height:44px;padding:0 14px;border:0;background:none;color:inherit;font:inherit;cursor:pointer;}
+.cr-selection-actions button + button {border-left:1px solid currentColor;}
+.cr-note-ink {width:8px;height:8px;border-radius:50%;flex:none;}
+.cr-note-quote {margin:4px 0 8px;padding:3px 9px;border-left:2px solid;white-space:pre-wrap;font-size:12px;}
+.cr-note-body {font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;}
+.cr-note-actions {display:flex;gap:4px;justify-content:flex-end;align-items:center;flex-wrap:wrap;}
+.cr-note-actions button,.cr-note-actions select,.cr-note-more summary {
+  min-height:44px;padding:0 8px;background:none;color:inherit;border:0;font:inherit;font-size:12px;cursor:pointer;}
+.cr-note-actions button:disabled {opacity:.48;cursor:default;}
+.cr-note-more summary {display:grid;place-items:center;min-width:44px;list-style:none;}
+.cr-note-more summary::-webkit-details-marker {display:none;}
+.cr-note-more[open] {display:flex;flex-wrap:wrap;gap:3px;}
+.cr-note-reply-input {display:block;box-sizing:border-box;width:100%;min-height:44px;border:1px solid #8886;border-radius:9px;
+  padding:7px 9px;color:inherit;background:transparent;font:inherit;font-size:16px;}
