@@ -15,7 +15,8 @@ export async function startServer(options={}){
   initDb(dbPath);
   const auth=createAuth({publicUrl:options.publicUrl||process.env.COREAD_PUBLIC_URL,
     passwordDigest:options.passwordDigest||process.env.COREAD_PASSWORD_HASH,
-    dbPath:dbPath+'.auth',allowLoopback:options.allowLoopback===true});
+    dbPath:dbPath+'.auth',allowLoopback:options.allowLoopback===true,
+    lanOrigins:options.lanOrigins||String(process.env.COREAD_LAN_ORIGINS||'').split(',').map(x=>x.trim()).filter(Boolean)});
   const app=express();app.disable('x-powered-by');
   app.use((req,res,next)=>{
     res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');
@@ -27,7 +28,7 @@ export async function startServer(options={}){
     // 浏览器表单端点（登录/同意/批准）放行到各自端点，由 CSRF token、一次性票据
     // 或密码校验把关；明确第三方 Origin 仍会在端点内部被拒。
     const browserFormPaths=['/auth/consent','/auth/consent/login','/auth/approve','/auth/logout','/auth/revoke-all'];
-    if(req.headers.origin && req.headers.origin!==auth.base.origin && !['/token','/register','/revoke'].includes(req.path) && !browserFormPaths.includes(req.path)){
+    if(req.headers.origin && !auth.originAllowed(req.headers.origin,req) && !['/token','/register','/revoke'].includes(req.path) && !browserFormPaths.includes(req.path)){
       console.error('[security] cross-origin blocked method=%s path=%s origin=%j secFetchSite=%j',
         req.method,req.path,req.headers.origin,req.headers['sec-fetch-site']||null);
       return res.sendStatus(403);
@@ -61,7 +62,7 @@ export async function startServer(options={}){
     if(!owner)return auth.unauthorized(res);
     if(!['GET','HEAD','OPTIONS'].includes(req.method) && !auth.requireCsrf(req,res))return;
     req.actor=owner;
-    req.publicOrigin=auth.base.origin;
+    req.publicOrigin=auth.originAllowed(req.headers.origin,req)?req.headers.origin:auth.base.origin;
     const original=req.url;req.url='/v1'+req.url;
     try{const handled=await runAs(owner,()=>handleRequest(req,res));if(!handled)res.sendStatus(404);}
     catch(error){next(error);}finally{req.url=original;}
