@@ -62,11 +62,11 @@ test('real read ranges keep gaps, merge re-reading, and do not move the bookmark
   assert.equal(hasReadPosition('aion', 1, 2, 0), false, 'invalid batch must roll back');
 });
 
-test('v5 backup round-trips exact personal state; v2 retains its unassigned anchor', t => {
+test('v6 backup round-trips exact personal state; v2 retains its unassigned anchor', t => {
   library(t);
   const v2 = exportBackup();
   v2.schemaVersion = 2;
-  delete v2.data.reader_shelf;delete v2.data.book_sources;delete v2.data.study_journal;delete v2.data.discussion_invites;
+  delete v2.data.reader_shelf;delete v2.data.book_sources;delete v2.data.study_journal;delete v2.data.discussion_invites;delete v2.data.reader_finished;
   for (const table of ['book_comments','reading_record_notes']) for (const row of v2.data[table]) delete row.author_id;
   delete v2.data.legacy_reader_progress;
   delete v2.data.reader_bookmarks;
@@ -79,7 +79,7 @@ test('v5 backup round-trips exact personal state; v2 retains its unassigned anch
   updateBookmark('connor', 1, position(0, 2));
   recordReadRanges('connor', 1, [range(3, 0, 3)]);
   const v3 = exportBackup();
-  assert.equal(v3.schemaVersion, 5);
+  assert.equal(v3.schemaVersion, 6);
   const invalid = structuredClone(v3);
   invalid.data.reader_read_ranges[0].end_offset = 100;
   assert.throws(() => validateBackup(invalid), { status: 400 });

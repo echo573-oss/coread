@@ -1,5 +1,6 @@
 
 import React, { useState, useEffect, useCallback, useRef, startTransition, useLayoutEffect, useMemo } from 'react';
+import { readableParagraphs } from '../lib/reading-structure.mjs';
 import { makeReadQueue } from './readQueue.mjs';
 import { api, BASE, ownerFetch } from './api';
 import { useReadingClock, flushReading } from './useReadingClock';
@@ -483,6 +484,7 @@ const StudyApp: React.FC = () => {
     const readScope=useRef(localStorage.getItem('coread-library-generation') || 'initial');
     const readQueue=useMemo(()=>makeReadQueue(localStorage,'user',readScope.current),[]);
     const [queuedCount,setQueuedCount]=useState(()=>readQueue.items().length);
+    const [finishedBook,setFinishedBook]=useState<number|null>(null);
     const [markingPage,setMarkingPage]=useState(false);
     const [markedPage,setMarkedPage]=useState('');
     const refreshQueued=()=>setQueuedCount(readQueue.items().length);
@@ -538,7 +540,9 @@ const StudyApp: React.FC = () => {
     const [lockPhase, setLockPhase] = useState<'closed' | 'open' | 'closing'>('closed');
     const [lockIntent, setLockIntent] = useState(true);
     const [statsCaption, setStatsCaption] = useState(false);
-    const [statsReader, setStatsReader] = useState<'tongbao' | 'ai'>('tongbao');
+    const [statsReader,setStatsReader]=useState<'user'|'aion'|'connor'>('user');
+    const nextStatsReader=statsReader==='user'?'aion':statsReader==='aion'?'connor':'user';
+    const statsName=(reader:string)=>reader==='connor'?'Lumi':reader==='aion'?aiName:humanName;
     const [readerFontSize, setReaderFontSize] = useState(() => parseInt(localStorage.getItem('coread-font-size') || '14', 10));
     const [showFontPanel, setShowFontPanel] = useState(false);
     const [readerBrightness, setReaderBrightness] = useState(() => parseInt(localStorage.getItem('coread-brightness') || '100', 10));
@@ -1016,7 +1020,7 @@ const StudyApp: React.FC = () => {
         catch { toast('备份文件读不出来，是有效的备份 JSON 吗？'); }
     };
 
-    const loadReadingStats = (reader: 'tongbao' | 'ai') => {
+    const loadReadingStats = (reader: 'user' | 'aion' | 'connor') => {
         setStatsReader(reader);
         setReadingStatsLoading(true);
         ownerFetch(`${BASE}/v1/reading-stats?today=${localDay(Date.now())}&reader=${reader}`)
@@ -1042,6 +1046,7 @@ const StudyApp: React.FC = () => {
         window.dispatchEvent(new Event('coread-pause'));
         setPendingNotes({count:0,hints:[]});setShowPeek(false);setRevealed(null);setPeekBusy(false);setPeekReply(null);
         setActiveBook(book); setMode('reading');
+        setFinishedBook(book.finished_at?book.id:null);
         setReadingLoading(true);
         setPage(1); setTotalPages(1); setPageBreaks([{ paraIndex: 0, offset: 0 }]); setPageFragments([]); setPaginateProgress(null);
         setParagraphs([]); setComments([]); setAllParas([]); setAllComments([]);
@@ -1085,18 +1090,7 @@ const StudyApp: React.FC = () => {
                     rawParas.push(...(d.paragraphs || []));
                     if ((d.paragraphs || []).length < PARA_FETCH_CHUNK) break;
                 }
-                const isEpubJunk = (s: string) => /^(1UR057|Cover|封面|插图|导航|书名页|制作信息|Contents|[A-Z0-9]{3,10}(-\d+)?)$/.test(s.trim());
-                const allP: Paragraph[] = rawParas.filter((p: Paragraph) => !isEpubJunk(p.content));
-                // Hide TOC sections (目录 heading + consecutive chapter titles)
-                const tocRe = /^(#\s*)?目录$/;
-                const chRe = /^(第[\d一二三四五六七八九十百千万]+[章节回部篇]|序章|序$|终章|后记|尾声|附录|解说)/;
-                let tocZone = false;
-                const filtered = allP.filter(p => {
-                    const t = p.content.trim();
-                    if (tocRe.test(t)) { tocZone = true; return false; }
-                    if (tocZone) { if (chRe.test(t) || t === '') return false; tocZone = false; }
-                    return true;
-                });
+                const filtered:Paragraph[]=readableParagraphs(rawParas);
                 setAllParas(filtered);
                 setSaved(filtered);
                 // 有内容时loading由分页effect跳页完成后关闭——这里提前关会先露出第1页再跳（闪烁）
@@ -1647,8 +1641,9 @@ const StudyApp: React.FC = () => {
             end_offset:rawOffset(allParas[f.sourceIdx].content,f.endOffset)}));
     const pageReadKey=`${activeBook?.id}:${pageFragments[0]?.idx}:${pageFragments[0]?.startOffset}:${pageFragments[pageFragments.length-1]?.endOffset}`;
 
-    const markCurrentPage=async()=>{
-        if(!activeBook || readingLoading || markingPage || markedPage===pageReadKey)return;
+    const lastReadablePage=page+(spread?1:0)>=totalPages && !provisionalRangeRef.current;
+    const markCurrentPage=async(confirmFinish=false)=>{
+        if(!activeBook || readingLoading || markingPage || (!confirmFinish && markedPage===pageReadKey))return;
         const bookId=activeBook.id, opening=openRequest.current;
         const ranges=pageReadRanges();
         if(!ranges.length)return;
@@ -1659,6 +1654,14 @@ const StudyApp: React.FC = () => {
             await api.readRanges(bookId,ranges,occurred_at,readScope.current);
             readQueue.done(queued.id);refreshQueued();
             if(opening===openRequest.current)void refreshNotes(bookId);
+            if(confirmFinish){
+                try{
+                    await api.markBookFinished(bookId,localDateString());
+                    if(opening===openRequest.current){setFinishedBook(bookId);toast('读完了，已记入阅读手记');}
+                }catch(e:any){
+                    if(opening===openRequest.current)toast(e.status===409?'还有未确认读过的书页；本页已记录':'没能记录读完，请稍后再试');
+                }
+            }
         }).catch(()=>{if(opening===openRequest.current)toast(queued.saved?'已读范围已暂存，联网后会补交':'这次暂存在当前页面，联网后会补交');});
         await readingWrites.current;
         setMarkingPage(false);
@@ -2624,9 +2627,13 @@ const StudyApp: React.FC = () => {
                             还有 {pendingNotes.count} 处未读批注 · 偷看一眼
                         </button>
                     )}
-                    {pendingNotes.count>0 && !readingLoading && pageFragments.length>0 && (
-                        <button type="button" className="cr-mark-page" disabled={markingPage || markedPage===pageReadKey}
-                            onClick={markCurrentPage}>{markedPage===pageReadKey?'本页已读':'读完本页'}</button>
+                    {(pendingNotes.count>0 || lastReadablePage) && !readingLoading && pageFragments.length>0 && (
+                        <button type="button" className="cr-mark-page" disabled={markingPage || (lastReadablePage
+                            ? finishedBook===activeBook?.id : markedPage===pageReadKey)}
+                            onClick={()=>void markCurrentPage(lastReadablePage)}>
+                            {lastReadablePage ? (finishedBook===activeBook?.id?'已读完本书':'确认读完本书')
+                                : markedPage===pageReadKey?'本页已读':'读完本页'}
+                        </button>
                     )}
                     {queuedCount>0 && <span className="cr-read-retry" role="status">已读范围待补交</span>}
                     {showPeek && <aside className="cr-peek-panel" role="region" aria-label="偷看共读笔记"
@@ -2981,13 +2988,13 @@ const StudyApp: React.FC = () => {
                                         : (activeBook?.title || '书').charAt(0)}
                                 </div>
                             )}
-                            <div onClick={bookScoped ? undefined : () => loadReadingStats(statsReader === 'tongbao' ? 'ai' : 'tongbao')}
+                            <div onClick={bookScoped ? undefined : () => loadReadingStats(nextStatsReader)}
                                 style={{ flex: 1, minWidth: 0, cursor: bookScoped ? 'default' : 'pointer' }}>
                                 <div style={{ fontSize: 15, fontWeight: 700, color: sInk, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: 6 }}>
-                                    {bookScoped ? (activeBook?.title || '本书统计') : `${statsReader === 'ai' ? aiName : humanName}的阅读统计`}
+                                    {bookScoped ? (activeBook?.title || '本书统计') : `${statsName(statsReader)}的阅读统计`}
                                     {!bookScoped && <svg width="13" height="13" viewBox="0 0 13 13" fill="none" style={{ color: sInk2, flexShrink: 0 }}><path d="M2 4.5h8.5M8.5 2l2.5 2.5L8.5 7M11 8.5H2.5M4.5 6L2 8.5 4.5 11" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"/></svg>}
                                 </div>
-                                <div style={{ fontSize: 12, color: sInk2, marginTop: 2 }}>{bookScoped ? '本书统计' : `全部书籍 · 点这里看${statsReader === 'ai' ? humanName : aiName}的`}</div>
+                                <div style={{ fontSize: 12, color: sInk2, marginTop: 2 }}>{bookScoped ? '本书统计' : `全部书籍 · 点这里看${statsName(nextStatsReader)}的`}</div>
                             </div>
                             <button onClick={closeStats} style={{ width: 28, height: 28, borderRadius: '50%', flexShrink: 0, background: readerNightMode ? 'rgba(255,255,255,0.10)' : 'rgba(60,55,45,0.08)', border: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', color: sInk2, cursor: 'pointer' }}>
                                 <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/></svg>

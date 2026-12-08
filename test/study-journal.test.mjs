@@ -7,7 +7,7 @@ import { initDb,getDb } from '../lib/db.mjs';
 import { runAs,HUMAN } from '../lib/identity.mjs';
 import { prepareClip,saveClip } from '../lib/article-clips.mjs';
 import { articleUrl,publicAddress } from '../lib/public-fetch.mjs';
-import { createComment, pendingNotes, revealNote, shareThread } from '../lib/comments.mjs';
+import { createComment, pendingNotes, revealNote, shareThread, studyReference } from '../lib/comments.mjs';
 import { recordReadingTurn,recordReadRanges,updateBookmark,getBookmark } from '../lib/reader-state.mjs';
 import { setShelf,shelfAction } from '../lib/shelves.mjs';
 import { readingJournal } from '../lib/study-journal.mjs';
@@ -156,4 +156,26 @@ test('offline retry queue survives reload and does not mix library generations',
   assert.deepEqual(makeReadQueue(storage,'other','initial').items(),[]);
   reopened.done(id);
   assert.deepEqual(makeReadQueue(storage,'viewer','initial').items(),[]);
+});
+
+test('study reference includes only common, still-unlocked portions of the exact thread',t=>{
+  library(t);const id=book();
+  runAs(HUMAN,()=>shelfAction(id,{action:'invite',target:'aion'}));
+  runAs(HUMAN,()=>shelfAction(id,{action:'invite',target:'connor'}));
+  const root=runAs(HUMAN,()=>createComment(id,{paragraph_idx:0,content:'SHARED_ROOT'}));
+  const mine=runAs(HUMAN,()=>createComment(id,{paragraph_idx:0,reply_to:root.id,visibility:'private',content:'NEVER_QUOTE_PRIVATE'}));
+  recordReadRanges('aion',id,[range(0,0,3)]);
+  const draft=runAs(HUMAN,()=>studyReference(id,{note_id:root.id,readers:[]}));
+  assert.ok(draft.available);
+  assert.equal(runAs(HUMAN,()=>studyReference(id,{note_id:root.id,readers:['aion','connor']})).available,false);
+  assert.match(JSON.stringify(runAs(lumi,()=>revealNote(id,root.id))),/SHARED_ROOT/);
+  assert.equal(runAs(HUMAN,()=>studyReference(id,{note_id:root.id,readers:['aion','connor']})).available,false);
+  recordReadRanges('connor',id,[range(0,0,2)]);
+  const allowed=runAs(HUMAN,()=>studyReference(id,{note_id:root.id,readers:['aion','connor'],generation:draft.generation}));
+  assert.equal(allowed.original,'这是');
+  assert.deepEqual(allowed.notes.map(n=>n.id),[root.id]);
+  assert.equal(runAs(HUMAN,()=>studyReference(id,{note_id:mine.id,readers:[]})).available,false);
+  assert.equal(runAs(HUMAN,()=>studyReference(id,{note_id:root.id,readers:['aion'],generation:'old'})).available,false);
+  runAs(HUMAN,()=>shareThread(root.id,'private'));
+  assert.equal(runAs(HUMAN,()=>studyReference(id,{note_id:root.id,readers:['aion','connor']})).available,false);
 });
