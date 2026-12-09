@@ -471,6 +471,7 @@ const StudyApp: React.FC = () => {
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
+    const [deletingBooks, setDeletingBooks] = useState(false);
     const [editMode, setEditMode] = useState(false);
     const [selectedBooks, setSelectedBooks] = useState<Set<number>>(new Set());
     const batchFileRef = useRef<HTMLInputElement>(null);
@@ -715,9 +716,9 @@ const StudyApp: React.FC = () => {
     // Android back button: push history state for each overlay, pop closes overlay
     useEffect(() => {
         const layers = [
-            { open: confirmBatchDelete, close: () => setConfirmBatchDelete(false), tag: 'batchDel' },
+            { open: confirmBatchDelete, close: () => { if (!deletingBooks) setConfirmBatchDelete(false); }, tag: 'batchDel' },
             { open: restorePreview !== null, close: () => setRestorePreview(null), tag: 'restore' },
-            { open: confirmDelete !== null, close: () => setConfirmDelete(null), tag: 'confirmDel' },
+            { open: confirmDelete !== null, close: () => { if (!deletingBooks) setConfirmDelete(null); }, tag: 'confirmDel' },
             { open: panelDetail !== null, close: closePanelDetail, tag: 'panelDetail' },
             { open: showSettings, close: () => setShowSettings(false), tag: 'settings' },
             { open: panelPhase !== 'closed', close: () => { if (!uploading) setShowUpload(false); }, tag: 'upload' },
@@ -737,7 +738,7 @@ const StudyApp: React.FC = () => {
         const onPop = (e: PopStateEvent) => { topLayer.close(); };
         window.addEventListener('popstate', onPop);
         return () => { window.removeEventListener('popstate', onPop); };
-    }, [confirmBatchDelete, confirmDelete, lockPhase, menuDetail, menuPhase, panelDetail, panelPhase, restorePreview, showReplies, showSettings, statsPhase, allNotesPhase, assistPhase, sheetPhase, readerMenuPhase, uploading]);
+    }, [confirmBatchDelete, confirmDelete, deletingBooks, lockPhase, menuDetail, menuPhase, panelDetail, panelPhase, restorePreview, showReplies, showSettings, statsPhase, allNotesPhase, assistPhase, sheetPhase, readerMenuPhase, uploading]);
 
     // Real-time comment sync — low-priority update, no flash
     useEffect(() => { commentsRef.current = comments; }, [comments]);
@@ -1875,17 +1876,44 @@ const StudyApp: React.FC = () => {
         window.open(`${BASE}/v1/books/${activeBook.id}/export?format=epub`, '_blank');
     };
 
-    const handleDeleteBook = async (bookId: number) => {
+    const handleDeleteBooks = async (ids: Iterable<number>, batch = false) => {
+        if (deletingBooks) return;
+        setDeletingBooks(true);
+        const remaining = new Set<number>();
+        let deleted = 0, protectedCount = 0, missing = 0, failed = 0;
         try {
-            await api.deleteBook(bookId);
-            // 删书连缓存一起清（分页+段落+批注）
-            try { localStorage.removeItem(`pagebreaks-v4-${bookId}`); } catch {}
-            idbDel(`pagebreaks-v4-${bookId}`);
-            idbDelParas(`paras-v1-${bookId}`);
-            idbDelParas(`comments-v1-${bookId}`);
-            setConfirmDelete(null); loadBooks();
-            toast('已删除');
-        } catch (e: any) { toast(`删除失败: ${e.message}`); }
+            for (const id of ids) {
+                try {
+                    await api.deleteBook(id);
+                } catch (e: any) {
+                    if (e?.status === 404) { missing++; continue; }
+                    remaining.add(id);
+                    if (e?.status === 409) protectedCount++;
+                    else failed++;
+                    continue;
+                }
+                deleted++;
+                // 只清已确认删除的书的分页、段落和批注缓存。
+                try { localStorage.removeItem(`pagebreaks-v4-${id}`); } catch {}
+                idbDel(`pagebreaks-v4-${id}`);
+                idbDelParas(`paras-v1-${id}`);
+                idbDelParas(`comments-v1-${id}`);
+            }
+            await loadBooks();
+            if (batch) {
+                setConfirmBatchDelete(false);
+                setSelectedBooks(remaining);
+                if (!remaining.size) { setEditMode(false); setManageAction(null); }
+            } else {
+                setConfirmDelete(null);
+            }
+            toast([
+                deleted && `已删除 ${deleted} 本`,
+                protectedCount && `${protectedCount} 本有其他读者保留或留下的记录，未删除`,
+                missing && `${missing} 本已不在书库`,
+                failed && `${failed} 本未能删除，请重试`,
+            ].filter(Boolean).join('；'));
+        } finally { setDeletingBooks(false); }
     };
 
     const jumpToChapter = (chapter: { idx: number; page: number; title: string }) => {
@@ -2101,9 +2129,9 @@ const StudyApp: React.FC = () => {
     const vdInput: React.CSSProperties = { display: 'block', width: 'calc(100% - 22px)', margin: '2px 11px 8px', padding: '8px 11px', borderRadius: 11, border: '1px solid hsla(245,15%,55%,0.25)', background: 'rgba(255,255,255,0.55)', fontSize: 13, color: INK, outline: 'none', fontFamily: 'inherit', boxSizing: 'border-box' };
     const vdFile: React.CSSProperties = { display: 'block', width: 'calc(100% - 22px)', margin: '0 11px 8px', padding: '9px 11px', borderRadius: 11, border: '1px dashed hsla(245,15%,55%,0.4)', background: 'rgba(255,255,255,0.35)', fontSize: 12, color: INK2, textAlign: 'center', lineHeight: 1.5, whiteSpace: 'normal', overflowWrap: 'anywhere', boxSizing: 'border-box', cursor: 'pointer' };
     const vdCta: React.CSSProperties = { display: 'block', width: 'calc(100% - 22px)', margin: '0 11px 6px', padding: '9px 0', borderRadius: 12, border: 'none', background: INK, color: '#fff', fontSize: 13, fontWeight: 600, cursor: 'pointer' };
-    const glassConfirm = ({ title, desc, confirmText, onConfirm, onCancel }: { title: string; desc?: string; confirmText: string; onConfirm: () => void; onCancel: () => void }) => (
+    const glassConfirm = ({ title, desc, confirmText, onConfirm, onCancel, busy = false }: { title: string; desc?: string; confirmText: string; onConfirm: () => void; onCancel: () => void; busy?: boolean }) => (
         <>
-            <div onClick={onCancel} style={{ position: 'absolute', inset: 0, zIndex: 30, background: 'rgba(30,26,20,0.24)', backdropFilter: 'blur(2px)', WebkitBackdropFilter: 'blur(2px)' as any }} />
+            <div onClick={busy ? undefined : onCancel} style={{ position: 'absolute', inset: 0, zIndex: 30, background: 'rgba(30,26,20,0.24)', backdropFilter: 'blur(2px)', WebkitBackdropFilter: 'blur(2px)' as any }} />
             <div className="hy-shelf cr-rise-in" onClick={(e) => e.stopPropagation()} style={{
                 position: 'absolute', left: 12, right: 12, top: 'calc(92px + env(safe-area-inset-top))', zIndex: 31, boxSizing: 'border-box',
                 borderRadius: 24, padding: '18px 18px 14px', textAlign: 'center',
@@ -2115,8 +2143,8 @@ const StudyApp: React.FC = () => {
                 <div style={{ fontSize: 15, fontWeight: 700, color: INK, letterSpacing: '-0.01em' }}>{title}</div>
                 {desc && <div style={{ fontSize: 12, color: INK2, marginTop: 6, lineHeight: 1.6 }}>{desc}</div>}
                 <div style={{ display: 'flex', gap: 10, marginTop: 16 }}>
-                    <button onClick={onCancel} style={{ flex: 1, padding: '10px 0', borderRadius: 14, border: '1px solid rgba(60,55,45,0.15)', background: 'rgba(255,255,255,0.55)', fontSize: 13, color: INK2, cursor: 'pointer' }}>取消</button>
-                    <button onClick={onConfirm} style={{ flex: 1, padding: '10px 0', borderRadius: 14, border: 'none', background: INK, fontSize: 13, color: '#fff', fontWeight: 600, cursor: 'pointer' }}>{confirmText}</button>
+                    <button disabled={busy} onClick={onCancel} style={{ flex: 1, padding: '10px 0', borderRadius: 14, border: '1px solid rgba(60,55,45,0.15)', background: 'rgba(255,255,255,0.55)', fontSize: 13, color: INK2, cursor: 'pointer' }}>取消</button>
+                    <button disabled={busy} onClick={onConfirm} style={{ flex: 1, padding: '10px 0', borderRadius: 14, border: 'none', background: INK, fontSize: 13, color: '#fff', fontWeight: 600, cursor: 'pointer' }}>{confirmText}</button>
                 </div>
             </div>
         </>
@@ -3186,7 +3214,7 @@ const StudyApp: React.FC = () => {
                                         </div>
                                         <div style={{ height: '0.5px', background: 'hsla(40,8%,16%,0.10)', margin: '4px 11px' }} />
                                         {([
-                                            { key: 'delete' as const, label: '批量删除', desc: '选择书籍从书架移除' },
+                                            { key: 'delete' as const, label: '批量删除', desc: '从共读室永久删除所选书籍' },
                                             { key: 'cache' as const, label: '清除分页缓存', desc: '选择书籍清除阅读缓存' },
                                         ]).map(item => (
                                             <div key={item.key} onClick={() => { setShowMenu(false); setManageAction(item.key); setEditMode(true); setSelectedBooks(new Set()); }}
@@ -3351,23 +3379,18 @@ const StudyApp: React.FC = () => {
             {/* Delete confirmation — glass */}
             {confirmDelete !== null && glassConfirm({
                 title: '确认删除？',
-                desc: '书籍和所有批注都会被删除',
-                confirmText: '删除',
-                onConfirm: () => handleDeleteBook(confirmDelete),
+                desc: '书籍和批注将永久删除；有其他读者保留或留下记录的书不会删除。',
+                confirmText: deletingBooks ? '删除中…' : '删除',
+                busy: deletingBooks,
+                onConfirm: () => handleDeleteBooks([confirmDelete]),
                 onCancel: () => setConfirmDelete(null),
             })}
             {confirmBatchDelete && glassConfirm({
                 title: `删除选中的 ${selectedBooks.size} 本书？`,
-                desc: '书籍和所有批注都会被删除，不可恢复',
-                confirmText: '删除',
-                onConfirm: async () => {
-                    setConfirmBatchDelete(false);
-                    for (const id of selectedBooks) {
-                        try { await ownerFetch(`${BASE}/v1/books/${id}`, { method: 'DELETE' }); } catch {}
-                    }
-                    setSelectedBooks(new Set()); setEditMode(false); setManageAction(null); loadBooks();
-                    toast(`已删除 ${selectedBooks.size} 本`);
-                },
+                desc: '书籍和批注将永久删除；有其他读者保留或留下记录的书不会删除。',
+                confirmText: deletingBooks ? '删除中…' : '删除',
+                busy: deletingBooks,
+                onConfirm: () => handleDeleteBooks(selectedBooks, true),
                 onCancel: () => setConfirmBatchDelete(false),
             })}
             {restorePreview && glassConfirm({

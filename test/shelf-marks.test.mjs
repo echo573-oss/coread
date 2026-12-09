@@ -39,6 +39,23 @@ async function http(url,method='GET',body){
 }
 const seen=reader=>recordReadRanges(reader,1,[{paragraph_idx:0,start_offset:0,end_offset:'花瓣和书📚挨在一起。'.length}]);
 
+test('book deletion removes only unprotected books and leaves other readers’ records intact',async t=>{
+  fixture(t);
+  const db=getDb();
+  try {
+    for (const id of [1,2]) for (const reader of ['aion','connor']) setShelf(db,id,reader,false);
+  } finally {db.close();}
+  seen('aion');
+  assert.equal((await http('/v1/books/1','DELETE')).status,409);
+  assert.equal((await http('/v1/books/2','DELETE')).value.deleted,2);
+  assert.deepEqual((await http('/v1/books')).value.books.map(book=>book.id),[1]);
+  const kept=getDb(true);
+  try {
+    assert.equal(kept.prepare("SELECT COUNT(*) n FROM reader_read_ranges WHERE book_id=1 AND reader='aion'").get().n,1);
+    assert.equal(kept.prepare('SELECT COUNT(*) n FROM book_paragraphs WHERE book_id=1').get().n,2);
+  } finally {kept.close();}
+});
+
 test('clear owner identity controls plain marks, invitations, copying and note conversion',async t=>{
   fixture(t);
   const at={paragraph_idx:0,sel_start_idx:4,sel_end_idx:6};
