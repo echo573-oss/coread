@@ -144,12 +144,16 @@ test('incomplete article reports an error without creating a shelf item; fetch g
   assert.throws(()=>articleUrl('file:///ignored'),{status:422});
 });
 
-test('offline retry queue survives reload and does not mix library generations',()=>{
+test('HTTP LAN retry queue works without randomUUID, survives reload and isolates library generations',t=>{
+  t.mock.method(globalThis.crypto,'randomUUID',()=>{throw new Error('randomUUID is unavailable on HTTP LAN');});
   const store=new Map(), storage={get length(){return store.size;},key:i=>[...store.keys()][i],getItem:k=>store.get(k),
     setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)};
   const genA=makeReadQueue(storage,'viewer','initial');
   const raw={bookId:1,ranges:[range(0)],occurred_at:new Date().toISOString()};
   const {id,saved}=genA.add(raw);assert.equal(saved,true);
+  const second=genA.add(raw).id;
+  assert.notEqual(second,id);
+  genA.done(second);
   const reopened=makeReadQueue(storage,'viewer','initial');
   assert.deepEqual(reopened.items(),[[id,raw]]);
   assert.deepEqual(makeReadQueue(storage,'viewer','restored').items(),[]);

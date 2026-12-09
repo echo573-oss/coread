@@ -5,7 +5,8 @@ export function makeReadQueue(storage,namespace, generation) {
     const local=new Map();
     return {
         add(item){
-            const id=prefix+globalThis.crypto.randomUUID();
+            // 共读室内网走 HTTP：这里没有 randomUUID，但仍可生成随机队列 ID。
+            const id=prefix+Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,'0')).join('');
             local.set(id,item);
             try { storage.setItem(id,JSON.stringify(item));return {id,saved:true}; }
             catch{return {id,saved:false};}
