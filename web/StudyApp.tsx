@@ -5,6 +5,7 @@ import { splitMarkRanges } from './markRanges.mjs';
 import { makeReadQueue } from './readQueue.mjs';
 import { api, BASE, ownerFetch } from './api';
 import { useReadingClock, flushReading } from './useReadingClock';
+import ReadingReview from './ReadingReview';
 import ReadingJournal, { duration } from './ReadingJournal';
 // BackupControls removed — inline backup controls from home version
 import './vendor-hyalite.js';
@@ -408,6 +409,7 @@ const StudyApp: React.FC = () => {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
 
+    const [reviewBook,setReviewBook]=useState<number|null>(null);
     const [activeBook, setActiveBook] = useState<Book | null>(null);
     const [paragraphs, setParagraphs] = useState<Paragraph[]>([]);
     const [comments, setComments] = useState<Comment[]>([]);
@@ -2005,7 +2007,7 @@ const StudyApp: React.FC = () => {
     const backToShelf = () => {
         ++openRequest.current;
         window.dispatchEvent(new Event('coread-pause'));
-        setMode('shelf'); setActiveBook(null); setParagraphs([]); setComments([]);
+        setReviewBook(null); setMode('shelf'); setActiveBook(null); setParagraphs([]); setComments([]);
         setActiveComments([]); setSelRange(null); setFloatingBar(null); setShowToc(false); setTocChapters([]);
         setReturnPoint(null);setShowPeek(false);setRevealed(null);
         void readingWrites.current.then(loadBooks);
@@ -2732,7 +2734,7 @@ const StudyApp: React.FC = () => {
                     </aside>}
 
                     {/* ≡ floating button */}
-                    <button onClick={(e) => { e.stopPropagation(); openReaderMenu(); }} style={{
+                    <button aria-label="阅读菜单" onClick={(e) => { e.stopPropagation(); openReaderMenu(); }} style={{
                         position: 'absolute', right: 16, bottom: 30, width: 44, height: 44, borderRadius: '50%', zIndex: 18,
                         background: readerNightMode ? 'rgba(40,40,40,0.55)' : 'rgba(255,255,255,0.5)',
                         backdropFilter: 'blur(22px) saturate(1.8)', WebkitBackdropFilter: 'blur(22px) saturate(1.8)' as any,
@@ -2747,6 +2749,12 @@ const StudyApp: React.FC = () => {
                         <svg width="18" height="18" viewBox="0 0 18 18" fill="none"><path d="M3 5h12M3 9h12M3 13h8" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"/></svg>
                     </button>
 
+                    {activeBook&&reviewBook===activeBook.id&&<ReadingReview book={activeBook.id} anchor={pageFragments[0]?.idx??0}
+                        night={readerNightMode} close={()=>setReviewBook(null)} jump={(idx,offset)=>{
+                            rememberReturnPoint();setReviewBook(null);
+                            const pg=findPageForParaIdx(idx,totalPages,offset);
+                            if(pg>=0)setPage(pg+1);
+                        }}/>}
                     {/* Floating menu: 目录 / 阅读设置 / 辅助阅读 / 阅读钟 + 所有批注 / 导出 / 统计 */}
                     {readerMenuPhase !== 'closed' && (
                         <>
@@ -2754,7 +2762,7 @@ const StudyApp: React.FC = () => {
                             <div onClick={(e) => e.stopPropagation()}
                                 className={'hy-reader ' + (readerMenuPhase === 'anim' ? 'cr-rmenu-anim' : readerMenuPhase === 'closing' ? 'cr-rmenu-closing' : '')}
                                 style={{
-                                    position: 'absolute', right: 8, bottom: 44, width: 196, zIndex: 20, borderRadius: 24,
+                                    position: 'absolute', right: 8, bottom: 44, width: 196, maxHeight: 'calc(100% - 60px)', overflowY: 'auto', zIndex: 20, borderRadius: 24,
                                     background: readerNightMode ? 'rgba(38,38,38,0.6)' : 'linear-gradient(rgba(255,255,255,0.28), rgba(255,255,255,0) 40%), rgba(252,252,252,0.36)',
                                     backdropFilter: 'var(--hyalite, blur(56px) saturate(1.8))', WebkitBackdropFilter: 'var(--hyalite, blur(56px) saturate(1.8))' as any,
                                     boxShadow: 'var(--hyalite-edge, 0 0 0 0 transparent), ' + (readerNightMode ? '0 16px 50px rgba(0,0,0,0.5)' : '0 16px 50px rgba(60,55,45,0.14), inset 0 1px 0 rgba(255,255,255,0.5)'),
@@ -2774,6 +2782,9 @@ const StudyApp: React.FC = () => {
                                                 <span style={labelSt}>目录<span style={{ fontSize: 11, color: mInk2, marginLeft: 6 }}>· {pct}%</span></span>
                                                 <svg width="17" height="17" viewBox="0 0 17 17" fill="none" style={{ color: mIcon, flexShrink: 0 }}><path d="M3 4.5h11M3 8.5h11M3 12.5h7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></svg>
                                             </div>
+                                            <button type="button" style={{...rowSt,width:'100%',background:'transparent',border:0,textAlign:'left',minHeight:44}} onClick={()=>{closeReaderMenu();setReviewBook(activeBook.id);}}>
+                                                <span style={labelSt}>回顾前情</span><span style={{color:mIcon}}>↶</span>
+                                            </button>
                                             <div style={rowSt} onClick={() => { closeReaderMenu(); setSheetPhase('open'); }}>
                                                 <span style={labelSt}>阅读设置</span>
                                                 <svg width="17" height="17" viewBox="0 0 17 17" fill="none" style={{ color: mIcon, flexShrink: 0 }}><path d="M3 12.5V4.8c0-.4.4-.8.8-.8H8v8.5H3.8c-.4 0-.8-.4-.8-.8zM14 12.5V4.8c0-.4-.4-.8-.8-.8H9v8.5h4.2c.4 0 .8-.4.8-.8z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round"/></svg>

@@ -120,6 +120,14 @@ test('single-entry OAuth, private threads, recent activity, exports and recovery
     assert.equal((await oldClient.callTool({name:'get_bookmark',arguments:{book_id:bookId}})).isError,true);
     assert.equal((await call(lanClient,'get_bookmark',{book_id:bookId})).value.bookmark,null);
 
+    const opened=(await call(lanClient,'open_book',{book_id:bookId})).value;
+    assert.equal(opened.bookmark,null);
+    const turn={book_id:bookId,edition:opened.edition};
+    assert.ok((await call(lanClient,'continue_reading',{...turn,chars:6})).value.fragments.length);
+    assert.equal((await call(lanClient,'thread',{...turn,action:'save',base:0,content:'PRIVATE_FOLD'})).value.ok,true);
+    assert.equal((await json('/v1/reading/open_book','POST',{book_id:bookId,reader:'aion'})).thread.content,'');
+    assert.equal((await call(lumiClient,'open_book',{book_id:bookId})).value.thread.content,'');
+    assert.equal((await oldClient.callTool({name:'open_book',arguments:{book_id:bookId}})).isError,true);
     const bookmark = (paragraph_idx, paragraph_offset) => ({ paragraph_idx, paragraph_offset });
     assert.equal((await json(path+'/bookmark','PATCH',{...bookmark(0,0),reader:'connor'})).bookmark.paragraph_offset,0);
     assert.equal((await call(lanClient,'update_progress',{book_id:bookId,...bookmark(0,3)})).value.bookmark.paragraph_offset,3);
@@ -231,10 +239,18 @@ test('single-entry OAuth, private threads, recent activity, exports and recovery
     const imported=await json('/v1/books?title=EPUB&format=epub','POST',zip.toBuffer(),{'content-type':'application/octet-stream'});assert.ok(imported.book_id);
     assert.equal((await request('/v1/book-images/'+imported.book_id+'/image.png')).status,200);
     await json('/v1/books/'+bookId+'/read-ranges','POST',{ranges:[{paragraph_idx:0,start_offset:0,end_offset:21}]});
-    const backup=await json('/v1/backup/export','POST',{}, {'x-coread-backup':'1'});assert.equal(backup.schemaVersion,6);assert.equal(backup.data.book_comments.find(c=>c.id===root.id).visibility,'private');
+    const backup=await json('/v1/backup/export','POST',{}, {'x-coread-backup':'1'});assert.equal(backup.schemaVersion,7);assert.equal(backup.data.book_comments.find(c=>c.id===root.id).visibility,'private');
     const saved=await json('/v1/coread-backup/export','POST',{settings:{'coread-font-size':'16','coread-brightness':'100','coread-night-mode':'false'}});assert.equal(saved.ok,true);
     const stored=await json('/v1/coread-backup/list','POST',{});assert.ok(stored.files.some(f=>f.file===saved.file));
-    const savedPreview=await json('/v1/coread-backup/preview','POST',{file:saved.file});assert.equal(savedPreview.schemaVersion,6);
+    assert.doesNotMatch(JSON.stringify(backup),/PRIVATE_FOLD/);
+    assert.equal((await request('/v1/coread-backup/preview','POST',{file:saved.file})).status,400);
+    // 恢复成功分支只在没有其他人受保护记录的隔离夹具上执行。
+    const fixture=getDb();
+    fixture.prepare("DELETE FROM reader_threads WHERE reader='aion' AND content='PRIVATE_FOLD'").run();
+    fixture.prepare("DELETE FROM reader_stops WHERE reader!='user'").run();
+    fixture.close();
+    const portable=await json('/v1/coread-backup/export','POST',{});
+    const savedPreview=await json('/v1/coread-backup/preview','POST',{file:portable.file});assert.equal(savedPreview.schemaVersion,7);
     assert.ok(backup.data.reading_log.length>0);assert.doesNotMatch(JSON.stringify(backup),new RegExp(grantData.access_token));
     const preview=await json('/v1/backup/preview','POST',backup,{'x-coread-backup':'1'});
     const beforeCursor=(await call(client,'get_recent_activity')).value.next_cursor;

@@ -40,7 +40,7 @@ test('checkpoints are idempotent, order independent, fractional, per-day and ses
   const db = getDb(); t.after(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   db.prepare('INSERT INTO books (id, title) VALUES (?, ?)').run(1, 'one');
   db.prepare('INSERT INTO books (id, title) VALUES (?, ?)').run(2, 'two');
-  const sample = { session_id: 'session-durable-one', reading_date: '2026-09-08', elapsed_ms: 1250 };
+  const sample = { generation: db.prepare("SELECT value FROM config WHERE key='library_generation'").get().value, session_id: 'session-durable-one', reading_date: '2026-09-08', elapsed_ms: 1250 };
   recordCheckpoint(db, 1, sample); recordCheckpoint(db, 1, sample);
   recordCheckpoint(db, 1, { ...sample, elapsed_ms: 500 });
   assert.equal(db.prepare('SELECT seconds FROM reading_daily').get().seconds, 1.25);
@@ -50,7 +50,7 @@ test('checkpoints are idempotent, order independent, fractional, per-day and ses
   assert.throws(() => recordCheckpoint(db, 2, sample), /another book/);
   for (const value of [NaN, -1, Infinity, 0.1, 999999999]) assert.throws(() => recordCheckpoint(db, 1, { ...sample, elapsed_ms: value }));
   assert.throws(() => recordCheckpoint(db, 1, { ...sample, reading_date: '2026-02-30' }));
-  db.prepare('INSERT INTO config (key, value) VALUES (?, ?)').run('library_generation', 'new-library');
+  db.prepare('INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)').run('library_generation', 'new-library');
   assert.throws(() => recordCheckpoint(db, 1, sample), /reload/);
   assert.equal(db.prepare('SELECT SUM(seconds) AS s FROM reading_daily').get().s, 7);
 });

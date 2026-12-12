@@ -25,7 +25,7 @@
 
 保留 list_books、read_book、add_comment、list_comments、get_toc、import_book、delete_comment、update_progress、get_reading_stats、add_reading_note。新增 get_recent_activity，一次返回最近书籍位置、共享划线、批注、回复与增量游标。
 
-list_comments 可使用 limit（最多 100）和 after_id 继续读取。普通读取不推进共享书签；read_book 保留原有 AI 阅读日志副作用，get_recent_activity 不产生阅读记录。
+list_comments 可使用 limit（最多 100）和 after_id 继续读取。普通读取不推进共享书签；read_book 仅兼容旧版显示分页，取书页、取原文和 get_recent_activity 均不产生阅读记录；只有确认读过的范围才计入阅读。
 
 ## 开发与检查
 
@@ -57,3 +57,12 @@ list_comments 可使用 limit（最多 100）和 after_id 继续读取。普通�
 - `get_shelf_notes` 可指定作者，但只返回当前访问者有权查看、含独立正文的一级批注。纯划线、原文摘抄和回复不会成为便笺。
 - `add_highlight` 保存纯划线，不通知、不生成讨论；`write_highlight_note` 仅供作者补写正文，保留原段落和 UTF-16 偏移。修改可见性和取消划线仍使用既有工具。新增能力不改变数据库结构。
 - 阅读器的「留下回复」只保存留言；「邀请讨论」另留一条本人可查的邀请。未解锁时，受邀者自行选择是否提前看。
+
+## 阅读连续性
+
+在阅读器的「回顾前情」查看本人已读篇章、证据与修订、私人脉络和折痕。默认不授权辅助整理；仅在此明确允许后，宿主才能领取本书已读原文。停用会丢弃尚未提交的任务，不删除已有资产。
+
+- HTTP 使用所有者登录态与 CSRF，POST /v1/reading/{操作名}；MCP 使用绑定 aion 或 connor 的授权。身份只来自会话。新操作要求在自己的书架。open_book 接收 book_id，返回 edition、bookmark、overview、recent 和 thread。continue_reading 可传 paragraph_idx、paragraph_offset、chars，返回 fragments 和 next。确认用 confirm_reading，传 book_id、edition、ranges 数组（paragraph_idx、start_offset、end_offset，UTF-16 左闭右开）；move 默认为真。仅定位沿用 update_progress。
+- review_book 按 offset 展开篇章，request 可申请补齐；recap 传 recap_id，history 查原文与历史，correct 以当前有效版本为基础修正 detail、brief、evidence，regenerate 提交同范围重整。已人工修正时新稿为非活动版本，需明确采用。线程操作 thread：get、history、save、restore、delete、share；写入传 edition，保存、恢复和分享还要当前 id 作为 base，首次为 0。只允许摘取自己当前内容中的短句。
+- search_study 支持 query、book_id、source、offset、limit。引用格式 cr:正文版本:类型:记录号，原文为 cr:正文版本:text:段号.起.止。按次重查权限，不是访问凭证。HTTP 的 audience 仅能增加共读限制。allow_recap 和 worker 只开放给所有者 HTTP。worker 以 mode=auto/demand 和 chars 取一份已确认的原文片段，用 lease、edition、detail、brief、evidence、model 提交；失败传 failed=true，不接收读者身份。
+- 正文不可变，新书独立分配 edition。原有数据库追加 book_editions、reader_stops、reader_threads、book_recaps；recap_queue 只保存待处理坐标和租约，不保存请求或模型上下文。宿主无需直接连接数据库。v7 整库备份保留版本；网页便携导出不带他人脉络、历史停点和共享前情。存在受保护记录时禁止直接网页整库覆盖，便携导入也不继承原书外发授权。迁移应使用服务器侧完整快照，勿使用便携导出替代。

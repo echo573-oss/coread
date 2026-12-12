@@ -1,0 +1,14 @@
+.cr-review { margin:auto; width:min(34rem,calc(100% - 40px));max-height:80dvh;box-sizing:border-box;padding:0 18px 18px;
+  border:0;border-radius:22px;background:#faf7ef;color:#39352e;line-height:1.7;font:inherit;overflow-wrap:anywhere;overscroll-behavior:contain }
+.cr-review.night {background:#282724;color:#e1ded5}
+.cr-review::backdrop { background:rgba(25,22,17,.28) }
+.cr-review header {display:flex;justify-content:space-between;align-items:center;padding:10px 0;position:sticky;top:0;background:inherit}
+.cr-review [role=status],.cr-review .cr-check {position:sticky;top:64px;background:inherit;font-size:14px;max-height:36dvh;overflow:auto}
+.cr-review fieldset {min-width:0;margin:0;border:none;padding:0}
+.cr-review p {white-space:pre-wrap;line-height:1.75}
+.cr-review details {border-top:1px solid color-mix(in srgb,currentColor 14%,transparent);padding:6px 0}
+.cr-review summary,.cr-review button {cursor:pointer;min-height:44px;line-height:1.55;padding:10px 4px;box-sizing:border-box}
+.cr-review button {font:inherit;color:inherit;border:0;border-radius:14px;background:color-mix(in srgb,currentColor 7%,transparent);padding:8px 12px;margin:3px}
+.cr-review button:disabled {opacity:.45}
+.cr-review .cr-hit {text-align:left}
+.cr-review input,.cr-review textarea {display:block;width:100%;box-sizing:border-box;font:inherit;font-size:16px;color:inherit;background:transparent;padding:10px;border:1px solid color-mix(in srgb,currentColor 30%,transparent);border-radius:12px;margin:6px 0}
