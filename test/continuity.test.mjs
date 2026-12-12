@@ -146,3 +146,52 @@ test('一轮 3000 字不依赖页表，切片在完整句子处停，重读不�
   assert.equal(worker({mode:'demand'}).fragments[0].content,'树'.repeat(10));
   assert.equal(go('aion','open_book').bookmark.paragraph_offset,35);
 });
+
+test('深度只按需生成，全部篇章、版本及已读依赖，重叠修正不泄露',t=>{
+  const go=fixture(t);
+  go('user','confirm_reading',{ranges:[range(0,4),range(1,6)]});
+  go('connor','confirm_reading',{ranges:[range(0,1)]});
+  go('user','allow_recap',{allow:true});
+  const full=submit(worker(),'整章旧错');
+  go('connor','review_book',{request:true});
+  const part=submit(worker({mode:'demand'}),'阶段旧错');
+  assert.equal(go('user','review_book').deep,undefined);
+  assert.deepEqual(worker(),{});
+  const deep=()=>go('user','review_book',{deep:true});
+  assert.ok(deep().notice);
+  const job=worker();
+  assert.equal(job.chapters.length,2);
+  worker({lease:job.lease,edition:job.edition,content:'合成版'});
+  assert.equal(deep().deep,'合成版');
+  assert.deepEqual(worker(),{});
+  go('user','recap',{action:'correct',recap_id:full.id,brief:'后文纠正',detail:'后文纠正',evidence:'甲'});
+  const short=go('connor','review_book');
+  assert.equal(short.chapters[0].pending,true);
+  assert.equal(short.overview,'');
+  assert.ok(short.warnings.length);
+  assert.doesNotMatch(JSON.stringify(short),/后文纠正/);
+  assert.equal(go('connor','search_study',{query:'阶段旧错'}).hits.length,0);
+  assert.equal(deep().deep,undefined);
+  const next=worker();
+  assert.equal(next.chapters.length,1);
+  go('connor','recap',{action:'correct',recap_id:part.id,brief:'仅甲',detail:'仅甲',evidence:'甲'});
+  assert.equal(worker({lease:next.lease,edition:next.edition,content:'过期'}).ok,false);
+  assert.deepEqual(worker(),{});
+  go('connor','review_book',{deep:true});
+  assert.deepEqual(worker(),{deep_reader:'connor'});
+  const mine=runAs({...AI,reader:'connor'},()=>handleTool('deep_worker',{mode:'demand',chars:6000}));
+  assert.equal(mine.chapters.length,1);
+  assert.doesNotMatch(JSON.stringify(mine),/后文纠正/);
+  assert.throws(()=>worker({lease:mine.lease,edition:mine.edition,content:'冒用'}));
+});
+
+test('本人回查不包含他人材料、共读内容或正文',t=>{
+  const go=fixture(t);
+  go('aion','thread',{action:'save',content:'我的想法',base:0});
+  go('connor','thread',{action:'save',content:'另一个人的想法',base:0});
+  go('aion','confirm_reading',{ranges:[range(0,4)]});
+  const hits=go('aion','search_study',{personal:true}).hits;
+  assert.match(JSON.stringify(hits),/我的想法/);
+  assert.doesNotMatch(JSON.stringify(hits),/另一个人|甲📚/);
+  assert.equal(go('connor','search_study',{personal:true,source:hits.find(h=>h.source.includes(':thread:')).source}).hits.length,0);
+});

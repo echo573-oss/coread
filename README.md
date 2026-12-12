@@ -66,3 +66,7 @@ list_comments 可使用 limit（最多 100）和 after_id 继续读取。普通�
 - review_book 按 offset 展开篇章，request 可申请补齐；recap 传 recap_id，history 查原文与历史，correct 以当前有效版本为基础修正 detail、brief、evidence，regenerate 提交同范围重整。已人工修正时新稿为非活动版本，需明确采用。线程操作 thread：get、history、save、restore、delete、share；写入传 edition，保存、恢复和分享还要当前 id 作为 base，首次为 0。只允许摘取自己当前内容中的短句。
 - search_study 支持 query、book_id、source、offset、limit。引用格式 cr:正文版本:类型:记录号，原文为 cr:正文版本:text:段号.起.止。按次重查权限，不是访问凭证。HTTP 的 audience 仅能增加共读限制。allow_recap 和 worker 只开放给所有者 HTTP。worker 以 mode=auto/demand 和 chars 取一份已确认的原文片段，用 lease、edition、detail、brief、evidence、model 提交；失败传 failed=true，不接收读者身份。
 - 正文不可变，新书独立分配 edition。原有数据库追加 book_editions、reader_stops、reader_threads、book_recaps；recap_queue 只保存待处理坐标和租约，不保存请求或模型上下文。宿主无需直接连接数据库。v7 整库备份保留版本；网页便携导出不带他人脉络、历史停点和共享前情。存在受保护记录时禁止直接网页整库覆盖，便携导入也不继承原书外发授权。迁移应使用服务器侧完整快照，勿使用便携导出替代。
+
+### 两种回顾
+
+review_book 默认即时抽样；deep=true 明确请求或读取按 reader、edition、已读范围和篇章版本校验的综合结果。复用 recap_queue 的 -2 类型；AI 身份的材料经本人 OAuth 的 deep_worker 领取，所有者接口不代领 AI 的篇章。deep_cache 是可丢弃的派生缓存。重叠纠错按段内半开区间与后续修订判断 pending；history 返回可见的相关修正供对照。search_study(personal=true) 限本人书签、停点、当前脉络与私人批注。

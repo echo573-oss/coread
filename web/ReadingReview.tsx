@@ -23,14 +23,16 @@ export default function ReadingReview({book,anchor,night,close,jump}) {
         setBusy(true);tell('');setConfirm(null);
         try{await work();}catch(e){tell(e.message||'这次没有完成');}finally{setBusy(false);}
     }
-    async function load(start=offset,request=false){
-        const data=await call('review_book',{offset:start,request});
+    async function load(start=offset,request=false,deep=false){
+        const data=await call('review_book',{offset:start,request,deep});
+        tell(data.notice||'');
+        if(dirty&&data.thread.id!==info.thread.id)throw Error('脉络已在别处更新，请先保留草稿再重新打开。');
         setInfo(data);setOffset(start);
         if(start!==offset)setChapter(null);
         if(!dirty)setDraft(data.thread.content);
     }
     useEffect(()=>{
-        const el=panel.current;el.showModal();void run(()=>load(0,true));
+        const el=panel.current;el.showModal();void run(()=>load(0));
         return ()=>el.close();
     },[]);
     function check(text,work){setConfirm({text,work});}
@@ -61,13 +63,18 @@ export default function ReadingReview({book,anchor,night,close,jump}) {
         {confirm&&<div className="cr-check">{confirm.text}
             <button onClick={()=>run(confirm.work)}>确定</button><button onClick={()=>setConfirm(null)}>取消</button></div>}
         {info&&<fieldset disabled={busy||!!confirm}>
-            <p>{info.overview||info.recent||'还没有前情。已确认读过的内容可以在这里回查。'}</p>
+            <button aria-pressed={!info.deep} onClick={()=>run(()=>load())}>快速回顾</button>
+            <button aria-pressed={!!info.deep} onClick={()=>run(()=>load(offset,false,true))}>深度回顾</button>
+            {info.warnings?.map(w=><p key={w}>{w}</p>)}
+            <p>{info.deep||info.overview||info.recent||'还没有前情。已确认读过的内容可以在这里回查。'}</p>
             <details><summary>篇章前情 · {info.count}</summary>
                 {info.chapters.map(r=><button className="cr-hit" key={r.id} onClick={()=>run(()=>expand(r.id))}>
-                    第 {r.start[0]+1} 段起 · {r.brief}</button>)}
+                    第 {r.start[0]+1} 段起 · {r.pending?'待复核':r.brief}</button>)}
                 {offset>0&&<button onClick={()=>run(()=>load(offset-20))}>上一组</button>}
                 {offset+20<info.count&&<button onClick={()=>run(()=>load(offset+20))}>下一组</button>}
                 {active&&<article>
+                    {active.pending&&<strong>待复核 · 请对照本段原文，不要直接采用旧判断。</strong>}
+                    {active.pending&&chapter.corrections.map((r,i)=><p key={i}>相关修正：{r.brief}「{r.evidence}」</p>)}
                     <p>{active.detail}</p>
                     <details><summary>原文依据 · {active.evidence}</summary>
                         {chapter.source.map(p=><p key={p.paragraph_idx}>{p.content}
@@ -134,7 +141,7 @@ export default function ReadingReview({book,anchor,night,close,jump}) {
                 <button onClick={()=>run(async()=>{
                     await call('allow_recap',{allow:!info.allowed});await load(offset,!info.allowed);
                 })}>{info.allowed?'停止新整理':'允许整理本书'}</button>
-                <button onClick={()=>run(()=>load(offset,true))}>刷新前情</button>
+                <button onClick={()=>run(()=>load(offset,true))}>补齐篇章前情</button>
             </details>
         </fieldset>}
     </dialog>;
